@@ -137,6 +137,41 @@ html, body, .stApp {
     background: rgba(255,255,255,.09);
     border-color: rgba(255,255,255,.15);
 }
+[data-testid="stSidebar"] details {
+    background: rgba(255,255,255,.035);
+    border: 1px solid rgba(255,255,255,.08);
+    border-radius: 10px;
+    margin-bottom: 6px;
+}
+[data-testid="stSidebar"] details summary {
+    padding: 6px 10px;
+    font-weight: 700;
+}
+[data-testid="stSidebar"] button[kind="secondary"] {
+    background: rgba(255,255,255,.06) !important;
+    border: 1px solid rgba(255,255,255,.10) !important;
+    color: #f8fafc !important;
+    justify-content: flex-start !important;
+    text-align: left !important;
+    padding: 5px 10px !important;
+    min-height: 32px !important;
+    border-radius: 8px !important;
+}
+[data-testid="stSidebar"] button[kind="secondary"]:hover {
+    background: rgba(255,255,255,.14) !important;
+    border-color: rgba(255,255,255,.22) !important;
+}
+[data-testid="stSidebar"] button[kind="primary"] {
+    background: linear-gradient(135deg, #6c1c36 0%, #9d174d 100%) !important;
+    border: 1px solid rgba(251,207,232,.35) !important;
+    color: #ffffff !important;
+    justify-content: flex-start !important;
+    text-align: left !important;
+    padding: 5px 10px !important;
+    min-height: 32px !important;
+    border-radius: 8px !important;
+    font-weight: 750 !important;
+}
 .block-container {
     max-width: 100%;
     padding: 1.05rem 1rem 2rem 1rem;
@@ -219,6 +254,48 @@ h1 {
     letter-spacing: 0.02em;
     box-shadow: 0 2px 8px rgba(16, 185, 129, 0.25);
 }
+.wally-badge-warn {
+    background: linear-gradient(135deg, #d97706 0%, #f59e0b 100%);
+    color: #ffffff;
+    font-size: 0.68rem;
+    font-weight: 750;
+    padding: 3px 9px;
+    border-radius: 999px;
+    margin-left: 8px;
+    letter-spacing: 0.02em;
+    box-shadow: 0 2px 8px rgba(217, 119, 6, 0.25);
+}
+.wally-filter-bar,
+.wally-kpi-band-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-size: 0.84rem;
+    color: #334155;
+    margin: 2px 0 8px 0;
+}
+.wally-kpi-band-header {
+    margin: 10px 0 6px 0;
+}
+.wally-kpi-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    background: #eff6ff;
+    color: #1d4ed8;
+    border: 1px solid #bfdbfe;
+}
+.wally-kpi-pill-mtd {
+    background: #fdf2f8;
+    color: #6c1c36;
+    border: 1px solid #fbcfe8;
+}
 .wally-card {
     position: relative;
     background: rgba(255, 255, 255, 0.85);
@@ -268,6 +345,12 @@ h1 {
 }
 .wally-card-neutral::before { background: linear-gradient(90deg, #1d4ed8, #3b82f6); }
 
+.wally-card-mtd {
+    background: linear-gradient(180deg, #ffffff 0%, #fdf2f8 100%) !important;
+    border-color: rgba(108, 28, 54, 0.22) !important;
+}
+.wally-card-mtd::before { background: linear-gradient(90deg, #6c1c36, #9d174d) !important; }
+
 .wally-card-header {
     display: flex;
     align-items: center;
@@ -291,11 +374,12 @@ h1 {
 }
 .wally-value {
     color: var(--wally-ink);
-    font-size: clamp(1.1rem, 1.45vw, 1.45rem);
+    font-size: clamp(1.0rem, 1.32vw, 1.38rem);
     font-weight: 800;
+    font-variant-numeric: tabular-nums;
     line-height: 1.08;
     overflow-wrap: anywhere;
-    letter-spacing: -0.01em;
+    letter-spacing: -0.015em;
     min-height: 31px;
     display: flex;
     align-items: center;
@@ -303,8 +387,9 @@ h1 {
     text-align: center;
 }
 .wally-delta {
-    font-size: .78rem;
+    font-size: .74rem;
     font-weight: 750;
+    font-variant-numeric: tabular-nums;
     margin-top: .2rem;
     min-height: 18px;
     line-height: 1.15;
@@ -557,6 +642,64 @@ ROLE_PAGES = {
 }
 
 
+NAV_GROUPS: list[tuple[str, list[str]]] = [
+    (
+        "📊 Ejecutivo",
+        ["Resumen Ventas", "Gerencia Financiera", "Gerencia Producto", "Diagnostico 360° Tienda"],
+    ),
+    (
+        "🛍️ Comercial y Tiendas",
+        ["Asesores", "Gerencia Asesores", "Tráfico Cámaras", "Presupuesto", "CRM"],
+    ),
+    (
+        "📦 Inventario y Colección",
+        ["Existencias", "Rotacion Derivada", "Embarques y Coleccion", "Cumplimiento de Pedidos", "Traslados"],
+    ),
+    (
+        "🛡️ Control y Reportes",
+        ["Auditoria", "Reportes"],
+    ),
+    (
+        "🤖 Mar-IA y Sistema",
+        ["Mar-IA Agent", "Entrenamiento", "Configuracion"],
+    ),
+]
+
+
+def _render_grouped_sidebar_nav(allowed_pages: list[str], current_page: str) -> str:
+    selected = st.session_state.get("active_page", current_page)
+    if selected not in allowed_pages:
+        selected = current_page
+
+    grouped_seen: set[str] = set()
+    sections: list[tuple[str, list[str]]] = []
+    for label, candidates in NAV_GROUPS:
+        items = [p for p in candidates if p in allowed_pages]
+        if items:
+            sections.append((label, items))
+            grouped_seen.update(items)
+
+    leftovers = [p for p in allowed_pages if p not in grouped_seen]
+    if leftovers:
+        sections.append(("📁 Otros", leftovers))
+
+    for group_label, items in sections:
+        with st.sidebar.expander(group_label, expanded=(selected in items)):
+            for item in items:
+                is_active = item == selected
+                btn_label = f"▸ {item}" if is_active else item
+                if st.button(
+                    btn_label,
+                    key=f"nav_btn_{item}",
+                    use_container_width=True,
+                    type="primary" if is_active else "secondary",
+                ):
+                    st.session_state["active_page"] = item
+                    st.query_params["page"] = item
+                    st.rerun()
+    return selected
+
+
 def render_access_denied_screen() -> None:
     st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
     col1, col2, col3 = st.columns([1, 1.8, 1])
@@ -712,16 +855,15 @@ def main() -> None:
     requested_page = st.query_params.get("page", allowed_pages[0])
     if requested_page not in allowed_pages:
         requested_page = allowed_pages[0]
-        
-    page_name = st.sidebar.radio(
-        "Modulo",
-        allowed_pages,
-        index=allowed_pages.index(requested_page),
-        key="active_page",
-        label_visibility="collapsed",
-    )
+
+    if "active_page" not in st.session_state or st.session_state.get("_last_query_page") != requested_page:
+        st.session_state["active_page"] = requested_page
+        st.session_state["_last_query_page"] = requested_page
+
+    page_name = _render_grouped_sidebar_nav(allowed_pages, requested_page)
     if st.query_params.get("page") != page_name:
         st.query_params["page"] = page_name
+        st.session_state["_last_query_page"] = page_name
         
     st.sidebar.markdown("---")
     st.sidebar.caption("Datos desde WallyBD Mirror")

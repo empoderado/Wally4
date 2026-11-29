@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from logging.handlers import RotatingFileHandler
 import msvcrt
 import sys
 import tempfile
@@ -31,11 +32,17 @@ _INSTANCE_LOCK = None
 
 def configure_logging() -> None:
     ensure_dirs()
-    logging.basicConfig(
-        filename=LOGS_DIR / "maria_telegram.log",
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(message)s",
+    handler = RotatingFileHandler(
+        LOGS_DIR / "maria_telegram.log",
+        maxBytes=5 * 1024 * 1024,
+        backupCount=3,
+        encoding="utf-8",
     )
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    root_logger = logging.getLogger()
+    root_logger.setLevel(logging.INFO)
+    root_logger.handlers.clear()
+    root_logger.addHandler(handler)
 
 
 def acquire_instance_lock() -> bool:

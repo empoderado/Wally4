@@ -14,20 +14,67 @@ except Exception:
     pass
 
 
+@st.cache_data(ttl=60, show_spinner=False)
+def _data_freshness_badge() -> tuple[str, str]:
+    sales_part = "WallyBD: N/D"
+    cam_part = ""
+    badge_class = "wally-badge-live"
+    try:
+        df_s = db.read_sql(f"SELECT MAX(Fecha) AS MaxFecha FROM {db.VIEW_VENTAS}", apply_branch_filter=False)
+        if not df_s.empty and pd.notna(df_s.iloc[0]["MaxFecha"]):
+            max_dt = pd.to_datetime(df_s.iloc[0]["MaxFecha"])
+            sales_part = f"WallyBD: {max_dt.strftime('%d/%m %H:%M')}"
+            age_hours = (datetime.now() - max_dt.to_pydatetime().replace(tzinfo=None)).total_seconds() / 3600.0
+            if age_hours > 24:
+                badge_class = "wally-badge-warn"
+    except Exception:
+        badge_class = "wally-badge-warn"
+
+    try:
+        from services.local_store import connect
+
+        conn = connect()
+        row = conn.execute("SELECT MAX(sincronizado_en) FROM ulucu_traffic_records").fetchone()
+        conn.close()
+        if row and row[0]:
+            cam_dt = pd.to_datetime(row[0])
+            cam_part = f" · Cámaras: {cam_dt.strftime('%d/%m %H:%M')}"
+    except Exception:
+        pass
+
+    return f"⚡ {sales_part}{cam_part}", badge_class
+
+
 def page_title(title: str, subtitle: str = "") -> None:
     safe_title = escape(title)
     safe_subtitle = escape(subtitle)
-    left, right = st.columns([0.78, 0.22], vertical_alignment="center")
+    badge_text, badge_cls = _data_freshness_badge()
+    left, right = st.columns([0.82, 0.18], vertical_alignment="center")
     with left:
-        html = f"""<div class="wally-page-heading"><div class="wally-eyebrow"><span>Wally4 Engine</span><span class="wally-badge-live">⚡ SQL 2022 Standard (34ms)</span></div><h1>{safe_title}</h1><div class="wally-subtitle">{safe_subtitle}</div></div>"""
+        html = (
+            f'<div class="wally-page-heading">'
+            f'<div class="wally-eyebrow"><span>Wally4 Engine</span>'
+            f'<span class="{badge_cls}">{escape(badge_text)}</span></div>'
+            f'<h1>{safe_title}</h1>'
+            f'<div class="wally-subtitle">{safe_subtitle}</div>'
+            f'</div>'
+        )
         st.markdown(html, unsafe_allow_html=True)
     with right:
         if st.button("🔄 Actualizar", key=f"refresh_{title}", use_container_width=True):
             db.clear_query_cache()
+            _data_freshness_badge.clear()
             st.rerun()
 
 
-def metric_card(label: str, value: str, delta: str = "", positive: bool | None = None, icon: str = "") -> None:
+def metric_card(
+    label: str,
+    value: str,
+    delta: str = "",
+    positive: bool | None = None,
+    icon: str = "",
+    card_variant: str = "",
+) -> None:
     cls = "wally-muted"
     accent = "neutral"
     icon_str = escape(icon) if icon else ""
@@ -41,15 +88,16 @@ def metric_card(label: str, value: str, delta: str = "", positive: bool | None =
         accent = "bad"
         if delta and not safe_delta_has_arrow(delta):
             delta = f"▼ {delta}"
-            
+
+    variant_cls = f" wally-card-{escape(card_variant)}" if card_variant else ""
     safe_label = escape(str(label))
     safe_value = escape(str(value))
     safe_delta = escape(str(delta)) if delta else ""
-    
+
     icon_html = f'<span class="wally-card-icon">{icon_str}</span>' if icon_str else ""
     delta_html = f'<div class="wally-delta {cls}"><span>{safe_delta}</span></div>' if safe_delta else '<div class="wally-delta wally-muted"></div>'
-    
-    html = f"""<div class="wally-card wally-card-{accent}"><div class="wally-card-header"><span class="wally-label">{safe_label}</span>{icon_html}</div><div class="wally-value">{safe_value}</div>{delta_html}</div>"""
+
+    html = f"""<div class="wally-card wally-card-{accent}{variant_cls}"><div class="wally-card-header"><span class="wally-label">{safe_label}</span>{icon_html}</div><div class="wally-value">{safe_value}</div>{delta_html}</div>"""
     st.markdown(html, unsafe_allow_html=True)
 
 

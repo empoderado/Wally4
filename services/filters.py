@@ -7,6 +7,9 @@ import streamlit as st
 from services import db
 
 
+QUICK_PERIOD_OPTIONS = ["Hoy", "Ayer", "Últimos 7 días", "Últimos 30 días", "Mes actual", "Personalizado"]
+
+
 def date_sidebar() -> tuple[date, date]:
     try:
         min_date, max_date = db.min_max_date()
@@ -18,10 +21,20 @@ def date_sidebar() -> tuple[date, date]:
 
     default_day = min(max(default_day, min_date), max_date)
     st.sidebar.markdown("### Filtros")
+
+    pending_quick = st.session_state.pop("_wally_pending_quick_period", None)
+    if pending_quick in QUICK_PERIOD_OPTIONS:
+        st.session_state["wally_quick_period"] = pending_quick
+
+    current_quick = st.session_state.get("wally_quick_period", "Hoy")
+    if current_quick not in QUICK_PERIOD_OPTIONS:
+        current_quick = "Hoy"
+
     quick = st.sidebar.selectbox(
         "Periodo rápido",
-        ["Hoy", "Ayer", "Últimos 7 días", "Últimos 30 días", "Mes actual", "Personalizado"],
-        index=0,
+        QUICK_PERIOD_OPTIONS,
+        index=QUICK_PERIOD_OPTIONS.index(current_quick),
+        key="wally_quick_period",
     )
 
     if quick == "Hoy":

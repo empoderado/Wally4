@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import logging
+from logging.handlers import RotatingFileHandler
 from datetime import datetime
 from typing import Any
 
@@ -21,7 +22,12 @@ def _configure_logger() -> None:
     try:
         log_dir = APP_DIR / "logs"
         log_dir.mkdir(parents=True, exist_ok=True)
-        handler = logging.FileHandler(log_dir / "exports.log", encoding="utf-8")
+        handler = RotatingFileHandler(
+            log_dir / "exports.log",
+            maxBytes=5 * 1024 * 1024,
+            backupCount=3,
+            encoding="utf-8",
+        )
     except Exception:
         handler = logging.NullHandler()
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))

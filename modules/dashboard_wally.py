@@ -126,7 +126,14 @@ def _load_dashboard(start_date, end_date) -> tuple[pd.DataFrame, pd.DataFrame, p
     return summary, by_branch, by_hour
 
 
-def _load_mtd_summary(month_start: datetime, current_dt: datetime) -> pd.DataFrame:
+def _shift_year(value: datetime, years: int = -1) -> datetime:
+    try:
+        return value.replace(year=value.year + years)
+    except ValueError:
+        return value.replace(year=value.year + years, day=28)
+
+
+def _load_summary_range(start_dt: datetime, end_dt: datetime) -> pd.DataFrame:
     return db.read_sql(
         f"""
         SELECT
@@ -140,11 +147,67 @@ def _load_mtd_summary(month_start: datetime, current_dt: datetime) -> pd.DataFra
         FROM {db.VIEW_VENTAS}
         WHERE Fecha >= ? AND Fecha <= ?
         """,
-        (month_start, current_dt),
+        (start_dt, end_dt),
     )
 
 
-def _render_kpi_cards(summary_df: pd.DataFrame) -> None:
+def _load_mtd_summary(month_start: datetime, current_dt: datetime) -> pd.DataFrame:
+    return _load_summary_range(month_start, current_dt)
+
+
+def _load_budget_for_range(start_str: str, end_str: str) -> tuple[float, float]:
+    try:
+        from services.branches import normalize_branch
+        from services.local_store import connect
+
+        conn = connect()
+        try:
+            user_branch = st.session_state.get("user_branch")
+            user_role = st.session_state.get("user_role")
+            if user_branch and user_role == "Encargado Tienda":
+                norm_b = normalize_branch(user_branch)
+                row = conn.execute(
+                    """
+                    SELECT COALESCE(SUM(valor_presupuesto), 0), COALESCE(SUM(unidades), 0)
+                    FROM pto_sucursal
+                    WHERE fecha BETWEEN ? AND ? AND UPPER(TRIM(nombre_sucursal)) = ?
+                    """,
+                    (start_str, end_str, norm_b),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT COALESCE(SUM(valor_presupuesto), 0), COALESCE(SUM(unidades), 0)
+                    FROM pto_sucursal
+                    WHERE fecha BETWEEN ? AND ?
+                    """,
+                    (start_str, end_str),
+                ).fetchone()
+        finally:
+            conn.close()
+        if row:
+            return float(row[0] or 0.0), float(row[1] or 0.0)
+    except Exception:
+        pass
+    return 0.0, 0.0
+
+
+def _yoy_delta(current: float, previous: float, prev_year: int) -> tuple[str, bool | None]:
+    if previous <= 0:
+        return "", None
+    diff_pct = (current - previous) / previous
+    sign = "+" if diff_pct >= 0 else ""
+    return f"{sign}{percent(diff_pct)} vs {prev_year}", diff_pct >= 0
+
+
+def _render_kpi_cards(
+    summary_df: pd.DataFrame,
+    budget_q: float = 0.0,
+    budget_u: float = 0.0,
+    yoy_df: pd.DataFrame | None = None,
+    prev_year: int | None = None,
+    card_variant: str = "",
+) -> None:
     if summary_df is None or summary_df.empty:
         venta = unidades = facturas = margen = 0.0
     else:
@@ -157,21 +220,52 @@ def _render_kpi_cards(summary_df: pd.DataFrame) -> None:
     upt = unidades / facturas if facturas else 0.0
     vr_unidad = venta / unidades if unidades else 0.0
 
+    y_venta = y_unidades = y_facturas = y_ticket = y_upt = y_vr = 0.0
+    if yoy_df is not None and not yoy_df.empty:
+        yrow = yoy_df.iloc[0].fillna(0)
+        y_venta = float(yrow.get("VentaNetaQ", 0) or 0)
+        y_unidades = float(yrow.get("Unidades", 0) or 0)
+        y_facturas = float(yrow.get("Facturas", 0) or 0)
+        y_ticket = y_venta / y_facturas if y_facturas else 0.0
+        y_upt = y_unidades / y_facturas if y_facturas else 0.0
+        y_vr = y_venta / y_unidades if y_unidades else 0.0
+
+    ref_year = prev_year or (datetime.now().year - 1)
+
+    if budget_q > 0:
+        cumpl_q = venta / budget_q
+        d_venta, p_venta = f"{percent(cumpl_q)} Pto", cumpl_q >= 1.0
+    else:
+        d_venta, p_venta = _yoy_delta(venta, y_venta, ref_year)
+
+    if budget_u > 0:
+        cumpl_u = unidades / budget_u
+        d_unid, p_unid = f"{percent(cumpl_u)} Pto", cumpl_u >= 1.0
+    else:
+        d_unid, p_unid = _yoy_delta(unidades, y_unidades, ref_year)
+
+    d_fact, p_fact = _yoy_delta(facturas, y_facturas, ref_year)
+    d_tick, p_tick = _yoy_delta(ticket, y_ticket, ref_year)
+    d_upt, p_upt = _yoy_delta(upt, y_upt, ref_year)
+    d_vr, p_vr = _yoy_delta(vr_unidad, y_vr, ref_year)
+
+    margen_pct = margen / (venta / 1.12) if venta else 0.0
+
     cols = st.columns(7)
     with cols[0]:
-        metric_card("Venta Neta Q", money(venta))
+        metric_card("Venta Neta Q", money(venta), d_venta, positive=p_venta, card_variant=card_variant)
     with cols[1]:
-        metric_card("Unidades", number(unidades))
+        metric_card("Unidades", number(unidades), d_unid, positive=p_unid, card_variant=card_variant)
     with cols[2]:
-        metric_card("Facturas", number(facturas))
+        metric_card("Facturas", number(facturas), d_fact, positive=p_fact, card_variant=card_variant)
     with cols[3]:
-        metric_card("Ticket Promedio", money(ticket))
+        metric_card("Ticket Promedio", money(ticket), d_tick, positive=p_tick, card_variant=card_variant)
     with cols[4]:
-        metric_card("UPT", number(upt, 2))
+        metric_card("UPT", number(upt, 2), d_upt, positive=p_upt, card_variant=card_variant)
     with cols[5]:
-        metric_card("Vr Unidad Prom.", money(vr_unidad))
+        metric_card("Vr Unidad Prom.", money(vr_unidad), d_vr, positive=p_vr, card_variant=card_variant)
     with cols[6]:
-        metric_card("Margen", money(margen), percent(margen / (venta / 1.12) if venta else 0), positive=margen >= 0)
+        metric_card("Margen", money(margen), percent(margen_pct), positive=margen_pct >= 0.54 if venta else (margen >= 0), card_variant=card_variant)
 
 
 def _branch_table_css() -> None:
@@ -181,22 +275,37 @@ def _branch_table_css() -> None:
         .wally-branch-summary-wrap {
             width: 100%;
             overflow-x: auto;
+            max-height: 520px;
+            overflow-y: auto;
             border: 1px solid #cbd5e1;
-            border-radius: 8px;
+            border-radius: 10px;
             background: #ffffff;
             box-shadow: 0 2px 10px rgba(15, 23, 42, .04);
         }
         table.wally-branch-summary {
-            border-collapse: collapse;
+            border-collapse: separate;
+            border-spacing: 0;
             width: max-content;
             min-width: 100%;
             font-size: 12px;
+            font-variant-numeric: tabular-nums;
         }
         table.wally-branch-summary th,
         table.wally-branch-summary td {
-            border: 1px solid #cbd5e1;
+            border-right: 1px solid #cbd5e1;
+            border-bottom: 1px solid #cbd5e1;
             padding: 6px 8px;
             white-space: nowrap;
+        }
+        table.wally-branch-summary thead th {
+            position: sticky;
+            top: 0;
+            z-index: 3;
+        }
+        table.wally-branch-summary td.wally-branch-name {
+            position: sticky;
+            left: 0;
+            z-index: 2;
         }
         table.wally-branch-summary th {
             background: #ffffff;
@@ -531,9 +640,46 @@ def render() -> None:
         warning_box("No hay datos para el periodo seleccionado.")
         return
 
-    _render_kpi_cards(summary)
+    # Barra visible de periodo activo y accesos rápidos (sin abrir sidebar)
+    start_str = start_date.strftime("%Y-%m-%d")
+    end_str = end_date.strftime("%Y-%m-%d")
+    active_quick = st.session_state.get("wally_quick_period", "Hoy")
+    bar_cols = st.columns([0.46, 0.135, 0.135, 0.135, 0.135], vertical_alignment="center")
+    with bar_cols[0]:
+        st.markdown(
+            f"<div class='wally-filter-bar'>"
+            f"<span class='wally-kpi-pill'>Periodo filtrado</span>"
+            f"<span><strong>{start_date.strftime('%d/%m/%Y')}</strong> – <strong>{end_date.strftime('%d/%m/%Y')}</strong></span>"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+    quick_presets = ["Hoy", "Ayer", "Últimos 7 días", "Mes actual"]
+    for idx, preset in enumerate(quick_presets, start=1):
+        with bar_cols[idx]:
+            btn_type = "primary" if active_quick == preset else "secondary"
+            if st.button(preset, key=f"dash_quick_{preset}", use_container_width=True, type=btn_type):
+                st.session_state["_wally_pending_quick_period"] = preset
+                st.rerun()
+
+    # Presupuesto y comparativo año anterior para R-DASH-01
+    period_pto_q, period_pto_u = _load_budget_for_range(start_str, end_str)
+    period_start_dt = datetime(start_date.year, start_date.month, start_date.day, 0, 0, 0)
+    period_end_dt = datetime(end_date.year, end_date.month, end_date.day, 23, 59, 59)
+    try:
+        yoy_period = _load_summary_range(_shift_year(period_start_dt, -1), _shift_year(period_end_dt, -1))
+    except Exception:
+        yoy_period = pd.DataFrame()
+
+    _render_kpi_cards(
+        summary,
+        budget_q=period_pto_q,
+        budget_u=period_pto_u,
+        yoy_df=yoy_period,
+        prev_year=start_date.year - 1,
+    )
     code_footer(*get_code("dashboard", "report"))
 
+    # R-DASH-02: Acumulado Mes Corriente (1 del mes -> fecha/hora actual del sistema)
     now_dt = datetime.now().replace(microsecond=0)
     month_start = now_dt.replace(day=1, hour=0, minute=0, second=0)
     try:
@@ -542,13 +688,27 @@ def render() -> None:
         mtd_summary = pd.DataFrame()
         st.warning(f"No se pudo cargar el acumulado del mes corriente: {exc}")
 
+    mtd_pto_q, mtd_pto_u = _load_budget_for_range(month_start.strftime("%Y-%m-%d"), now_dt.strftime("%Y-%m-%d"))
+    try:
+        yoy_mtd = _load_summary_range(_shift_year(month_start, -1), _shift_year(now_dt, -1))
+    except Exception:
+        yoy_mtd = pd.DataFrame()
+
     st.markdown(
-        f"<div style='font-size:13px;font-weight:700;color:#334155;margin:6px 0 4px 0;'>"
-        f"Acumulado Mes Corriente ({month_start.strftime('%d/%m/%Y')} – {now_dt.strftime('%d/%m/%Y %H:%M')})"
+        f"<div class='wally-kpi-band-header'>"
+        f"<span class='wally-kpi-pill wally-kpi-pill-mtd'>Acumulado Mes Corriente</span>"
+        f"<span><strong>{month_start.strftime('%d/%m/%Y')}</strong> – <strong>{now_dt.strftime('%d/%m/%Y %H:%M')}</strong></span>"
         f"</div>",
         unsafe_allow_html=True,
     )
-    _render_kpi_cards(mtd_summary)
+    _render_kpi_cards(
+        mtd_summary,
+        budget_q=mtd_pto_q,
+        budget_u=mtd_pto_u,
+        yoy_df=yoy_mtd,
+        prev_year=now_dt.year - 1,
+        card_variant="mtd",
+    )
     code_footer(*get_code("dashboard", "mtd_report"))
 
     section_title("Resumen por Sucursal")
@@ -557,8 +717,7 @@ def render() -> None:
     code_footer(*get_code("dashboard", "branch_table"))
 
     # Reporte de Tráfico y Tasa de Conversión por Sucursal (Debajo de T-DASH-01)
-    start_str = start_date.strftime("%Y-%m-%d")
-    end_str = end_date.strftime("%Y-%m-%d")
+    df_traffic_rep = pd.DataFrame()
     try:
         from services.traffic_service import get_conversion_rate_report
         df_traffic_rep = get_conversion_rate_report(start_str, end_str)
@@ -586,9 +745,19 @@ def render() -> None:
             fig = apply_chart_theme(fig, 380)
             st.plotly_chart(fig, use_container_width=True)
             code_footer(*get_code("dashboard", "time_chart"))
+
+    export_sheets = {
+        "Resumen": summary,
+        "Acumulado Mes": mtd_summary,
+        "KPIS Sucursal": kpis,
+        "Venta por Hora": by_hour,
+    }
+    if not df_traffic_rep.empty:
+        export_sheets["Trafico Conversion"] = df_traffic_rep
+
     st.download_button(
         "Exportar resumen a Excel",
-        dataframe_to_excel_bytes({"Resumen": summary, "KPIS Sucursal": kpis, "Venta por Hora": by_hour}),
+        dataframe_to_excel_bytes(export_sheets),
         file_name=export_filename("wally_dashboard"),
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
