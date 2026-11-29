@@ -137,41 +137,6 @@ html, body, .stApp {
     background: rgba(255,255,255,.09);
     border-color: rgba(255,255,255,.15);
 }
-[data-testid="stSidebar"] details {
-    background: rgba(255,255,255,.035);
-    border: 1px solid rgba(255,255,255,.08);
-    border-radius: 10px;
-    margin-bottom: 6px;
-}
-[data-testid="stSidebar"] details summary {
-    padding: 6px 10px;
-    font-weight: 700;
-}
-[data-testid="stSidebar"] button[kind="secondary"] {
-    background: rgba(255,255,255,.06) !important;
-    border: 1px solid rgba(255,255,255,.10) !important;
-    color: #f8fafc !important;
-    justify-content: flex-start !important;
-    text-align: left !important;
-    padding: 5px 10px !important;
-    min-height: 32px !important;
-    border-radius: 8px !important;
-}
-[data-testid="stSidebar"] button[kind="secondary"]:hover {
-    background: rgba(255,255,255,.14) !important;
-    border-color: rgba(255,255,255,.22) !important;
-}
-[data-testid="stSidebar"] button[kind="primary"] {
-    background: linear-gradient(135deg, #6c1c36 0%, #9d174d 100%) !important;
-    border: 1px solid rgba(251,207,232,.35) !important;
-    color: #ffffff !important;
-    justify-content: flex-start !important;
-    text-align: left !important;
-    padding: 5px 10px !important;
-    min-height: 32px !important;
-    border-radius: 8px !important;
-    font-weight: 750 !important;
-}
 .block-container {
     max-width: 100%;
     padding: 1.05rem 1rem 2rem 1rem;
@@ -536,6 +501,79 @@ div[data-testid="stDataFrame"] [data-testid="stHeader"] {
     border-radius: 8px;
     background: #ffffff;
 }
+[data-testid="stSidebar"] [data-testid="stExpander"] {
+    background: rgba(255, 255, 255, 0.045) !important;
+    border: 1px solid rgba(255, 255, 255, 0.12) !important;
+    border-radius: 10px !important;
+    margin-bottom: 6px !important;
+    overflow: hidden;
+}
+[data-testid="stSidebar"] [data-testid="stExpander"] details {
+    background: transparent !important;
+    border: none !important;
+}
+[data-testid="stSidebar"] [data-testid="stExpander"] summary {
+    background: rgba(255, 255, 255, 0.03) !important;
+    color: #f8fafc !important;
+    padding: 7px 10px !important;
+    font-weight: 700 !important;
+}
+[data-testid="stSidebar"] [data-testid="stExpander"] summary:hover {
+    background: rgba(255, 255, 255, 0.08) !important;
+}
+[data-testid="stSidebar"] [data-testid="stExpander"] summary svg {
+    fill: #cbd5e1 !important;
+    color: #cbd5e1 !important;
+}
+[data-testid="stSidebar"] [data-testid="stExpanderDetails"] {
+    background: transparent !important;
+    padding: 4px 8px 8px 8px !important;
+}
+[data-testid="stSidebar"] .stButton button,
+[data-testid="stSidebar"] button[kind="secondary"],
+[data-testid="stSidebar"] button[data-testid="stBaseButton-secondary"] {
+    background: rgba(255, 255, 255, 0.07) !important;
+    border: 1px solid rgba(255, 255, 255, 0.12) !important;
+    color: #f1f5f9 !important;
+    justify-content: flex-start !important;
+    text-align: left !important;
+    padding: 5px 10px !important;
+    min-height: 33px !important;
+    border-radius: 8px !important;
+    font-weight: 500 !important;
+    box-shadow: none !important;
+}
+[data-testid="stSidebar"] .stButton button:hover,
+[data-testid="stSidebar"] button[kind="secondary"]:hover,
+[data-testid="stSidebar"] button[data-testid="stBaseButton-secondary"]:hover {
+    background: rgba(255, 255, 255, 0.15) !important;
+    border-color: rgba(255, 255, 255, 0.28) !important;
+    color: #ffffff !important;
+    transform: none !important;
+    box-shadow: none !important;
+}
+[data-testid="stSidebar"] .stButton button[kind="primary"],
+[data-testid="stSidebar"] button[kind="primary"],
+[data-testid="stSidebar"] button[data-testid="stBaseButton-primary"] {
+    background: linear-gradient(135deg, #6c1c36 0%, #9d174d 100%) !important;
+    border: 1px solid rgba(251, 207, 232, 0.38) !important;
+    color: #ffffff !important;
+    justify-content: flex-start !important;
+    text-align: left !important;
+    padding: 5px 10px !important;
+    min-height: 33px !important;
+    border-radius: 8px !important;
+    font-weight: 750 !important;
+    box-shadow: 0 3px 10px rgba(108, 28, 54, 0.35) !important;
+}
+[data-testid="stSidebar"] .stButton button p,
+[data-testid="stSidebar"] .stButton button span {
+    color: #f8fafc !important;
+    font-size: 0.83rem !important;
+}
+[data-testid="stSidebar"] .stButton {
+    margin-bottom: -6px;
+}
 div[data-testid="stDateInput"] input,
 div[data-testid="stTextInput"] input,
 div[data-testid="stNumberInput"] input {
@@ -695,6 +733,7 @@ def _render_grouped_sidebar_nav(allowed_pages: list[str], current_page: str) -> 
                     type="primary" if is_active else "secondary",
                 ):
                     st.session_state["active_page"] = item
+                    st.session_state["_last_query_page"] = item
                     st.query_params["page"] = item
                     st.rerun()
     return selected
@@ -771,21 +810,12 @@ def render_header() -> None:
         <div class="wally-sidebar-status">
             <div><span>Usuario</span><strong>{username}</strong></div>
             <div><span>Rol</span><strong>{role}{branch_display}</strong></div>
+            <div><span>Entorno</span><strong>{env_value('SQL_DATABASE', 'WallyBD')} · :{env_value('APP_PORT', '8504')} ({env_value('APP_ENV', 'production')})</strong></div>
         </div>
+        <hr style="border:none;border-top:1px solid rgba(255,255,255,.10);margin:6px 0 10px 0;">
         """,
         unsafe_allow_html=True,
     )
-    st.sidebar.markdown(
-        f"""
-        <div class="wally-sidebar-status">
-            <div><span>Base</span><strong>{env_value('SQL_DATABASE', 'WallyBD')}</strong></div>
-            <div><span>Puerto</span><strong>{env_value('APP_PORT', '8504')}</strong></div>
-            <div><span>Modo</span><strong>{env_value('APP_ENV', 'production')}</strong></div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-    st.sidebar.markdown("---")
 
 
 def main() -> None:
