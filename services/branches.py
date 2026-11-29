@@ -14,9 +14,37 @@ BRANCH_ALIASES = {
     "PARQUE LAS AMÃ‰RICAS": "AMERICAS",
     "ON-LINE": "ONLINE",
     "NARANJO": "NARANJO MALL",
+    "VIA MAJADAS": "MAJADAS",
+    "VÍA MAJADAS": "MAJADAS",
+    "VÃ A MAJADAS": "MAJADAS",
 }
+PREFERRED_BRANCH_ORDER = [
+    "OAKLAND",
+    "CHIQUIMULA",
+    "PRADERA",
+    "MAJADAS",
+    "LAS AMERICAS",
+    "AMERICAS",
+    "VIDERE",
+    "ESCUINTLA",
+    "BASSHERT",
+]
+
 _CONFIG_LOCK = RLock()
 _CONFIG_CACHE: dict[str, bool] | None = None
+
+
+def sort_branches(branches: list[str]) -> list[str]:
+    def sort_key(b: str) -> tuple[int, str]:
+        upper_b = str(b or "").strip().upper()
+        norm_b = normalize_branch(b)
+        if upper_b in PREFERRED_BRANCH_ORDER:
+            return (PREFERRED_BRANCH_ORDER.index(upper_b), upper_b)
+        if norm_b in PREFERRED_BRANCH_ORDER:
+            return (PREFERRED_BRANCH_ORDER.index(norm_b), upper_b)
+        return (999, upper_b)
+
+    return sorted(branches, key=sort_key)
 
 
 def _ensure_config_table(conn) -> None:

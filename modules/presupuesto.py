@@ -107,6 +107,7 @@ def _budget_css() -> None:
         table.wally-budget td {
             text-align: right;
             color: #0f172a;
+            background: #ffffff;
         }
         table.wally-budget td.wally-date,
         table.wally-budget td.wally-day {
@@ -915,7 +916,7 @@ def _seller_report(budget: pd.DataFrame, start_date: date, end_date: date, sucur
     joined["CumplimientoVenta"] = joined["VentaRealNeta"] / joined["vr_presupuesto"].replace({0: pd.NA}) * 100
     joined["CumplimientoUnid"] = joined["VentaRealUnid"] / joined["unidades"].replace({0: pd.NA}) * 100
     joined["Faltante"] = joined["vr_presupuesto"] - joined["VentaRealNeta"]
-    joined["Fecha"] = pd.to_datetime(joined["fecha"]).dt.strftime("%d/%m/%Y")
+    joined["Fecha"] = pd.to_datetime(joined["fecha"].astype("datetime64[ns]"), errors="coerce").dt.strftime("%d/%m/%Y")
     return joined.rename(
         columns={
             "semana_mes": "Semana",

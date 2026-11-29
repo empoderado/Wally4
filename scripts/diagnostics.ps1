@@ -1,5 +1,5 @@
 param(
-    [string]$AppPath = "C:\Apps\WallyAgent"
+    [string]$AppPath = "C:\Apps\Wally4"
 )
 
 $ErrorActionPreference = "Stop"

@@ -14,6 +14,17 @@ INTENT_KEYWORDS = {
     "sales_by_shipment": ["venta", "ventas", "embarque"],
     "sales_by_line": ["venta", "ventas", "linea", "producto", "tipo prenda"],
     "sales_year_comparison": ["venta", "comparativo", "historico", "anual"],
+    "price_lookup": ["precio", "precios", "cuanto cuesta", "basicos", "referencia"],
+    "budget_compliance": ["presupuesto", "meta", "metas", "cumplimiento"],
+    "traffic_conversion": ["trafico", "camaras", "visitantes", "conversion", "ulucu"],
+    "store_diagnostic_360": ["diagnostico 360", "score 360", "salud de tienda", "semaforo"],
+    "crm_analysis": ["crm", "clientes en riesgo", "clientes inactivos", "cartera"],
+    "rotation_analysis": ["rotacion", "velocidad de venta", "entradas"],
+    "orders_compliance": ["pedidos", "cumplimiento de pedidos", "conciliacion"],
+    "transfer_suggestions": ["traslado", "traslados", "fifo", "redistribuir"],
+    "audit_alerts": ["auditoria", "cambio de vendedor", "post pago", "post cierre"],
+    "staff_shifts": ["turnos", "colaboradores", "plantilla", "empleados"],
+    "executive_briefing": ["briefing", "resumen ejecutivo", "corte ejecutivo"],
 }
 
 

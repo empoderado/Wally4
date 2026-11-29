@@ -103,6 +103,15 @@ CHECKS: list[tuple[str, str]] = [
         ORDER BY Fecha DESC
         """,
     ),
+    (
+        "Cumplimiento de Pedidos",
+        f"""
+        SELECT TOP 10 Sucursal, CodEmbarqueAbreviado, SUM(UnidadesEntrada) AS Entradas
+        FROM {db.VIEW_ENTRADAS}
+        GROUP BY Sucursal, CodEmbarqueAbreviado
+        ORDER BY Entradas DESC
+        """,
+    ),
 ]
 
 

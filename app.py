@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import streamlit as st
 
-from modules import asesores, gerencia_asesores, auditoria, config_wally, crm, dashboard_wally, embarques, existencias, gerencia, maria_agent, presupuesto, reportes, rotacion_analisis, training, traslados
+from modules import asesores, gerencia_asesores, auditoria, config_wally, crm, cumplimiento_coleccion, dashboard_wally, diagnostico_tienda, embarques, existencias, gerencia, maria_agent, presupuesto, reportes, rotacion_analisis, traffic, training, traslados
+
 from services.env import env_value
 from services.local_store import init_store
 from services.paths import APP_DIR
@@ -25,6 +26,10 @@ st.set_page_config(
 CUSTOM_CSS = """
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap');
+html, body, .stApp {
+    -webkit-translate: no !important;
+    translate: no !important;
+}
 * {
     font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif !important;
 }
@@ -203,25 +208,39 @@ h1 {
     font-size: .98rem;
     margin-bottom: .1rem;
 }
+.wally-badge-live {
+    background: linear-gradient(135deg, #059669 0%, #10b981 100%);
+    color: #ffffff;
+    font-size: 0.68rem;
+    font-weight: 750;
+    padding: 3px 9px;
+    border-radius: 999px;
+    margin-left: 8px;
+    letter-spacing: 0.02em;
+    box-shadow: 0 2px 8px rgba(16, 185, 129, 0.25);
+}
 .wally-card {
     position: relative;
-    background: var(--wally-surface);
-    border: 1px solid var(--wally-border);
-    border-radius: 12px;
-    padding: 13px 13px 12px 14px;
-    box-shadow: var(--wally-shadow);
-    min-height: 112px;
-    height: 112px;
+    background: rgba(255, 255, 255, 0.85);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid rgba(226, 232, 240, 0.8);
+    border-radius: 14px;
+    padding: 14px 15px 12px 15px;
+    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(0, 0, 0, 0.02);
+    min-height: 116px;
+    height: 116px;
     overflow: hidden;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
     text-align: center;
-    transition: transform 0.2s ease, box-shadow 0.2s ease;
+    transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.25s cubic-bezier(0.4, 0, 0.2, 1);
 }
 .wally-card:hover {
-    transform: translateY(-3px);
-    box-shadow: 0 10px 24px rgba(108, 28, 54, 0.08), 0 4px 12px rgba(0, 0, 0, 0.03);
+    transform: translateY(-4px);
+    box-shadow: 0 12px 28px rgba(15, 23, 42, 0.08), 0 4px 12px rgba(0, 0, 0, 0.03);
+    border-color: rgba(59, 130, 246, 0.3);
 }
 .wally-card::before {
     content: "";
@@ -234,28 +253,49 @@ h1 {
     background: var(--wally-blue);
     border-radius: 0 0 6px 6px;
 }
-.wally-card-good::before { background: var(--wally-teal); }
-.wally-card-bad::before { background: var(--wally-red); }
-.wally-card-neutral::before { background: var(--wally-blue); }
+.wally-card-good {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.95) 0%, rgba(240, 253, 244, 0.7) 100%);
+}
+.wally-card-good::before { background: linear-gradient(90deg, #059669, #10b981); }
+
+.wally-card-bad {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.95) 0%, rgba(255, 241, 242, 0.7) 100%);
+}
+.wally-card-bad::before { background: linear-gradient(90deg, #be123c, #e11d48); }
+
+.wally-card-neutral {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.95) 0%, rgba(239, 246, 255, 0.7) 100%);
+}
+.wally-card-neutral::before { background: linear-gradient(90deg, #1d4ed8, #3b82f6); }
+
+.wally-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+}
+.wally-card-icon {
+    font-size: 0.9rem;
+}
 .wally-label {
     color: var(--wally-muted);
     font-size: .68rem;
     font-weight: 850;
     text-transform: uppercase;
-    letter-spacing: .03em;
+    letter-spacing: .04em;
     line-height: 1.12;
-    min-height: 28px;
-    margin-bottom: .35rem;
+    min-height: 26px;
+    margin-bottom: .2rem;
     overflow-wrap: anywhere;
     text-align: center;
 }
 .wally-value {
     color: var(--wally-ink);
-    font-size: clamp(1.02rem, 1.35vw, 1.34rem);
+    font-size: clamp(1.1rem, 1.45vw, 1.45rem);
     font-weight: 800;
     line-height: 1.08;
     overflow-wrap: anywhere;
-    letter-spacing: 0;
+    letter-spacing: -0.01em;
     min-height: 31px;
     display: flex;
     align-items: center;
@@ -264,65 +304,124 @@ h1 {
 }
 .wally-delta {
     font-size: .78rem;
-    font-weight: 700;
+    font-weight: 750;
     margin-top: .2rem;
     min-height: 18px;
     line-height: 1.15;
     text-align: center;
 }
-.wally-good { color: #057a55; }
-.wally-bad { color: #dc2626; }
+.wally-good { color: #047857; }
+.wally-bad { color: #be123c; }
 .wally-muted { color: var(--wally-muted); }
 .wally-section-title {
-    font-size: 1rem;
+    font-size: 1.05rem;
     font-weight: 800;
     color: var(--wally-ink);
-    margin: 1rem 0 .55rem 0;
+    margin: 1.1rem 0 .6rem 0;
     display: flex;
     align-items: center;
     gap: 9px;
 }
 .wally-section-title::before {
     content: "";
-    width: 8px;
-    height: 22px;
+    width: 6px;
+    height: 20px;
     border-radius: 4px;
-    background: var(--wally-red);
+    background: linear-gradient(180deg, var(--wally-red) 0%, var(--wally-blue) 100%);
 }
 .wally-panel, .wally-page-shell {
-    background: var(--wally-surface);
+    background: rgba(255, 255, 255, 0.9);
+    backdrop-filter: blur(10px);
     border: 1px solid var(--wally-border);
-    border-radius: 12px;
-    padding: 12px 14px 8px 14px;
+    border-radius: 14px;
+    padding: 14px 16px 10px 16px;
     box-shadow: var(--wally-shadow);
-    margin-bottom: .85rem;
+    margin-bottom: .95rem;
+}
+.wally-ai-insight {
+    background: linear-gradient(135deg, #eff6ff 0%, #f0fdf4 100%);
+    border: 1px solid #bfdbfe;
+    border-left: 5px solid #2563eb;
+    border-radius: 12px;
+    padding: 14px 16px;
+    margin: 12px 0;
+    box-shadow: 0 4px 14px rgba(37, 99, 235, 0.06);
+}
+.wally-ai-insight-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: #1e40af;
+    font-size: 0.95rem;
+    margin-bottom: 4px;
+}
+.wally-ai-sparkle { font-size: 1.1rem; }
+.wally-ai-insight-body {
+    color: #1e293b;
+    font-size: 0.88rem;
+    line-height: 1.5;
 }
 .wally-alert {
     background: #fff7ed;
     border: 1px solid #fed7aa;
     border-left: 5px solid #b7791f;
-    border-radius: 8px;
+    border-radius: 10px;
     padding: 12px 14px;
     color: #7c2d12;
 }
 .wally-page-footer {
-    margin-top: 18px;
-    padding: 11px 12px;
+    margin-top: 20px;
+    padding: 12px 14px;
     border: 1px solid var(--wally-border);
-    border-radius: 8px;
-    background: #ffffff;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.8);
     color: var(--wally-muted);
     font-size: .8rem;
     line-height: 1.45;
 }
+
 .wally-code-footer { color: #94a3b8; font-size: .66rem; line-height: 1.15; margin: 2px 0 10px 0; }
 .wally-code-footer span { color: #64748b; font-weight: 800; margin-right: 5px; }
-div[data-testid="stDataFrame"] {
-    font-size: .82rem;
+div[data-testid="stDataFrame"], [data-testid="stDataFrame"], .stDataFrame, div[data-testid="stTable"], .stTable {
+    --gdg-bg-cell: #ffffff !important;
+    --gdg-bg-cell-medium: #f8fafc !important;
+    --gdg-bg-header: #f1f5f9 !important;
+    --gdg-bg-header-has-focus: #e2e8f0 !important;
+    --gdg-text-dark: #0f172a !important;
+    --gdg-text-medium: #334155 !important;
+    --gdg-text-light: #64748b !important;
+    --gdg-text-header: #0f172a !important;
+    --gdg-text-header-selected: #0f172a !important;
+    --gdg-accent-color: #2563eb !important;
+    --gdg-border-color: #cbd5e1 !important;
+    --gdg-header-font-size: 1.10rem !important;
+    --gdg-header-font-weight: 800 !important;
+    --gdg-font-size: 0.96rem !important;
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+    font-size: .96rem !important;
     border: 1px solid var(--wally-border);
     border-radius: 12px;
     overflow: hidden;
     box-shadow: 0 4px 16px rgba(16, 24, 40, .045);
+}
+div[data-testid="stDataFrame"] canvas, div[data-testid="stDataFrame"] iframe {
+    background-color: #ffffff !important;
+}
+table.dataframe, table.dataframe td, .stTable table, .stTable td {
+    color: #0f172a !important;
+    background-color: #ffffff !important;
+}
+table.dataframe th, .stTable th {
+    background-color: #f1f5f9 !important;
+    color: #0f172a !important;
+}
+div[data-testid="stDataFrame"] [role="columnheader"],
+div[data-testid="stDataFrame"] [role="columnheader"] *,
+div[data-testid="stDataFrame"] [data-testid="stHeader"] {
+    font-size: 1.10rem !important;
+    font-weight: 800 !important;
+    color: #0f172a !important;
 }
 .stDownloadButton button, .stButton button {
     border-radius: 8px;
@@ -364,16 +463,19 @@ div[data-testid="stNumberInput"] input {
 PAGES = {
     "Resumen Ventas": dashboard_wally.render,
     "Asesores": asesores.render,
+    "Existencias": existencias.render,
     "Gerencia Asesores": gerencia_asesores.render,
     "Gerencia Financiera": gerencia.render,
     "Gerencia Producto": gerencia.render_producto,
+    "Diagnostico 360° Tienda": diagnostico_tienda.render,
+    "Tráfico Cámaras": traffic.render,
+    "Presupuesto": presupuesto.render,
     "Rotacion Derivada": rotacion_analisis.render,
-    "Existencias": existencias.render,
     "Embarques y Coleccion": embarques.render,
+    "Cumplimiento de Pedidos": cumplimiento_coleccion.render,
     "CRM": crm.render,
     "Traslados": traslados.render,
     "Auditoria": auditoria.render,
-    "Presupuesto": presupuesto.render,
     "Reportes": reportes.render,
     "Mar-IA Agent": maria_agent.render,
     "Entrenamiento": training.render,
@@ -383,21 +485,122 @@ PAGES = {
 PAGE_VIEWS = {
     "Resumen Ventas": "dbo.VwFacturaConImpuesto",
     "Asesores": "dbo.VwFacturaConImpuesto | SQLite local: pto_vendedor",
+    "Existencias": "dbo.VwExistencia",
     "Gerencia Asesores": "dbo.VwFacturaConImpuesto | SQLite local: pto_vendedor | dbo.VwColaboradoresTurno",
     "Gerencia Financiera": "dbo.VwFacturaConImpuesto",
     "Gerencia Producto": "dbo.VwFacturaConImpuesto | dbo.VwExistencia",
+    "Diagnostico 360° Tienda": "dbo.VwFacturaConImpuesto | dbo.VwExistencia | dbo.VwClienteResumenCRM",
+    "Tráfico Cámaras": "API ULUCU | SQLite local: ulucu_traffic_records | dbo.VwFacturaConImpuesto",
+    "Presupuesto": "SQLite local: pto_sucursal | pto_vendedor | dbo.VwFacturaConImpuesto",
     "Rotacion Derivada": "dbo.VwFacturaConImpuesto | dbo.VwExistencia | dbo.VwEntradasInventario",
-    "Existencias": "dbo.VwExistencia",
     "Embarques y Coleccion": "dbo.VwFacturaConImpuesto | dbo.VwExistencia",
+    "Cumplimiento de Pedidos": "dbo.VwFacturaConImpuesto | dbo.VwExistencia | dbo.VwEntradasInventario | SQLite local: orders_pedido",
     "CRM": "dbo.VwClienteResumenCRM",
     "Traslados": "dbo.VwExistencia | SQLite local: traslado_prioridad_sucursal",
     "Auditoria": "dbo.vw_AuditoriaCambioVendedor",
-    "Presupuesto": "SQLite local: pto_sucursal | pto_vendedor | dbo.VwFacturaConImpuesto",
     "Reportes": "dbo.VwFacturaConImpuesto | dbo.VwExistencia | dbo.VwEntradasInventario | SQLite local: pto_linea_sucursal",
     "Mar-IA Agent": "Vistas oficiales de Wally | SQLite local de memoria",
     "Entrenamiento": "SQLite local: semantic_dictionary | training_entries",
     "Configuracion": "SQLite local | .env | vistas oficiales | dbo.VwColaboradoresTurno",
 }
+
+
+ROLE_PAGES = {
+    "Encargado Tienda": {
+        "Resumen Ventas",
+        "Asesores",
+        "Gerencia Asesores",
+        "Diagnostico 360° Tienda",
+        "Tráfico Cámaras",
+        "Existencias",
+    },
+    "Propietario": {
+        "Resumen Ventas",
+        "Asesores",
+        "Gerencia Asesores",
+        "Gerencia Financiera",
+        "Gerencia Producto",
+        "Diagnostico 360° Tienda",
+        "Tráfico Cámaras",
+        "Rotacion Derivada",
+        "Existencias",
+        "Embarques y Coleccion",
+        "Cumplimiento de Pedidos",
+        "CRM",
+        "Traslados",
+        "Auditoria",
+        "Presupuesto",
+        "Reportes",
+        "Mar-IA Agent",
+    },
+    "SuperAdministrador": {
+        "Resumen Ventas",
+        "Asesores",
+        "Gerencia Asesores",
+        "Gerencia Financiera",
+        "Gerencia Producto",
+        "Diagnostico 360° Tienda",
+        "Tráfico Cámaras",
+        "Rotacion Derivada",
+        "Existencias",
+        "Embarques y Coleccion",
+        "Cumplimiento de Pedidos",
+        "CRM",
+        "Traslados",
+        "Auditoria",
+        "Presupuesto",
+        "Reportes",
+        "Mar-IA Agent",
+        "Entrenamiento",
+        "Configuracion",
+    }
+}
+
+
+def render_access_denied_screen() -> None:
+    st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
+    col1, col2, col3 = st.columns([1, 1.8, 1])
+    with col2:
+        st.markdown("<br><br><br>", unsafe_allow_html=True)
+        
+        username = st.session_state.get("username", "")
+        if username == "sin_registro":
+            username = ""
+            
+        if username:
+            title = "Acceso Denegado"
+            desc = f"Tu cuenta de Windows Server RDP <b>'{username}'</b> no está registrada en Wally4."
+            extra_msg = "Contacta a un <b>SuperAdministrador</b> para que registre tu usuario y asigne tu rol desde el panel de la aplicación."
+        else:
+            title = "Detección SSO Fallida"
+            desc = "No se pudo identificar automáticamente tu sesión de Windows Server."
+            extra_msg = "Por favor asegúrate de estar ejecutando el navegador <b>dentro de tu sesión RDP (Escritorio Remoto)</b> en el servidor local."
+            
+        st.markdown(
+            f"""
+            <div style="background: white; padding: 35px 30px; border-radius: 16px; box-shadow: var(--wally-shadow); border: 1px solid var(--wally-border); text-align: center;">
+                <div style="display: inline-grid; place-items: center; width: 65px; height: 65px; border-radius: 50%; background: #fee2e2; color: #dc2626; font-size: 30px; margin-bottom: 20px;">🔒</div>
+                <h2 style="margin: 0; color: #b91c1c; font-weight: 800; font-size: 26px;">{title}</h2>
+                <p style="color: var(--wally-ink); font-size: 15px; margin-top: 15px; line-height: 1.5;">{desc}</p>
+                <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 15px; margin-top: 20px; font-size: 14px; color: var(--wally-muted); line-height: 1.5;">
+                    {extra_msg}
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
+        
+        from services import db
+        if not db.use_mock_data():
+            st.markdown("<br>", unsafe_allow_html=True)
+            if st.button("🔄 Reintentar Detección Automática", use_container_width=True):
+                st.session_state.sso_attempted = False
+                st.rerun()
+                
+            if "sso_debug" in st.session_state and st.session_state.sso_debug:
+                st.markdown("<br>", unsafe_allow_html=True)
+                with st.expander("🔍 Detalles de Auditoría Técnica SSO", expanded=True):
+                    st.json(st.session_state.sso_debug)
 
 
 def render_header() -> None:
@@ -410,6 +613,21 @@ def render_header() -> None:
                 <div class="wally-brand-title">{APP_NAME}</div>
                 <div class="wally-brand-subtitle">Reportes, auditoria y Mar-IA</div>
             </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    
+    username = st.session_state.get("username", "")
+    role = st.session_state.get("user_role", "")
+    branch = st.session_state.get("user_branch", "")
+    branch_display = f" | {branch}" if branch else ""
+    
+    st.sidebar.markdown(
+        f"""
+        <div class="wally-sidebar-status">
+            <div><span>Usuario</span><strong>{username}</strong></div>
+            <div><span>Rol</span><strong>{role}{branch_display}</strong></div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -428,27 +646,108 @@ def render_header() -> None:
 
 
 def main() -> None:
+    try:
+        import pandas as pd
+        pd.set_option("styler.render.max_elements", 5000000)
+    except Exception:
+        pass
+
     init_store()
+    
+    global ROLE_PAGES
+    try:
+        from services import db
+        db_roles = db.load_role_pages()
+        if db_roles:
+            ROLE_PAGES.update(db_roles)
+    except Exception:
+        pass
+    
+    if "authenticated" not in st.session_state:
+        st.session_state.authenticated = False
+        st.session_state.username = ""
+        st.session_state.user_role = ""
+        st.session_state.user_branch = ""
+        st.session_state.sso_attempted = False
+        
+    from services import db
+    is_mock = db.use_mock_data()
+    
+    # 1. Realizar SSO real en producción si aún no se ha autenticado
+    if not is_mock:
+        if not st.session_state.authenticated and not st.session_state.sso_attempted:
+            st.session_state.sso_attempted = True
+            detected_user = db.detectar_usuario_sso_rdp()
+            if detected_user:
+                user_info = db.get_usuario_rol(detected_user)
+                if user_info:
+                    st.session_state.authenticated = True
+                    st.session_state.username = user_info["WindowsUsername"]
+                    st.session_state.user_role = user_info["Rol"]
+                    st.session_state.user_branch = user_info["SucursalAsignada"]
+                else:
+                    st.session_state.username = detected_user
+            st.rerun()
+    else:
+        # En modo simulado (MOCK local), autenticar automáticamente como SuperAdministrador
+        if not st.session_state.authenticated:
+            st.session_state.authenticated = True
+            st.session_state.username = "administrator"
+            st.session_state.user_role = "SuperAdministrador"
+            st.session_state.user_branch = None
+
+    if not st.session_state.authenticated:
+        render_access_denied_screen()
+        return
+
     render_header()
-    page_names = list(PAGES.keys())
-    requested_page = st.query_params.get("page", page_names[0])
-    if requested_page not in PAGES:
-        requested_page = page_names[0]
+    
+    role = st.session_state.user_role
+    allowed_pages = [p for p in PAGES.keys() if p in ROLE_PAGES.get(role, set())]
+    
+    if not allowed_pages:
+        st.error(f"El rol '{role}' no tiene páginas asignadas. Contacte a soporte.")
+        return
+        
+    requested_page = st.query_params.get("page", allowed_pages[0])
+    if requested_page not in allowed_pages:
+        requested_page = allowed_pages[0]
+        
     page_name = st.sidebar.radio(
         "Modulo",
-        page_names,
-        index=page_names.index(requested_page),
+        allowed_pages,
+        index=allowed_pages.index(requested_page),
         key="active_page",
         label_visibility="collapsed",
     )
     if st.query_params.get("page") != page_name:
         st.query_params["page"] = page_name
+        
     st.sidebar.markdown("---")
     st.sidebar.caption("Datos desde WallyBD Mirror")
+    
+    if is_mock:
+        st.sidebar.markdown("<br>", unsafe_allow_html=True)
+        if st.sidebar.button("Reiniciar Simulación", use_container_width=True, type="secondary"):
+            st.session_state.authenticated = False
+            st.session_state.username = ""
+            st.session_state.user_role = ""
+            st.session_state.user_branch = ""
+            st.query_params.clear()
+            st.rerun()
+        
     PAGES[page_name]()
     from services.ui import page_footer
-
     page_footer(PAGE_VIEWS[page_name])
+
+
+try:
+    from services import db
+    db_roles = db.load_role_pages()
+    if db_roles:
+        ROLE_PAGES.update(db_roles)
+except Exception:
+    pass
 
 
 if __name__ == "__main__":

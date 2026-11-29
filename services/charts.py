@@ -4,29 +4,29 @@ import plotly.graph_objects as go
 
 
 WALLY_COLORS = [
-    "#1f5eff",
-    "#0f766e",
-    "#b7791f",
-    "#7c3aed",
-    "#d92d20",
-    "#334155",
-    "#0891b2",
-    "#16a34a",
+    "#2563eb",  # Cobalt Blue
+    "#059669",  # Emerald Green
+    "#6c1c36",  # Wally Burgundy
+    "#d97706",  # Warm Amber
+    "#7c3aed",  # Deep Purple
+    "#0891b2",  # Cyan
+    "#db2777",  # Rose Pink
+    "#475569",  # Slate
 ]
 
 
 def apply_chart_theme(fig: go.Figure, height: int = 360) -> go.Figure:
     fig.update_layout(
         height=height,
-        paper_bgcolor="#ffffff",
-        plot_bgcolor="#ffffff",
-        font=dict(family="Arial", color="#0f172a", size=11),
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(family="Plus Jakarta Sans, -apple-system, sans-serif", color="#0f172a", size=11),
         margin=dict(l=75, r=20, t=35, b=45),
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-        hoverlabel=dict(bgcolor="#0f172a", font_color="#ffffff", font_size=11),
+        hoverlabel=dict(bgcolor="#0f172a", font_color="#ffffff", font_size=11, font_family="Plus Jakarta Sans, sans-serif"),
     )
-    fig.update_xaxes(showgrid=False, zeroline=False, linecolor="#e2e8f0", tickfont=dict(size=9))
-    fig.update_yaxes(showgrid=True, gridcolor="#edf2f7", zeroline=False, linecolor="#e2e8f0", tickfont=dict(size=9))
+    fig.update_xaxes(showgrid=False, zeroline=False, linecolor="#e2e8f0", tickfont=dict(size=10))
+    fig.update_yaxes(showgrid=True, gridcolor="#f1f5f9", zeroline=False, linecolor="#e2e8f0", tickfont=dict(size=10))
     return fig
 
 

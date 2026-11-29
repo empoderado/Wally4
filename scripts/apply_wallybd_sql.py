@@ -27,6 +27,9 @@ SQL_FILES = [
     "06_create_audit_validation_tables.sql",
     "07_seed_audit_validation_rules.sql",
     "12_seed_audit_validation_cases.sql",
+    "13_create_colaborador_turno.sql",
+    "14_create_wally_usuario_rol.sql",
+    "15_create_wally_permiso_rol.sql",
 ]
 
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from html import escape
 
 import pandas as pd
@@ -52,6 +53,7 @@ BRANCH_TABLE_LABELS = {
 }
 
 
+@st.cache_data(ttl=300, show_spinner=False)
 def _load_dashboard(start_date, end_date) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     start, end = db.date_params(start_date, end_date)
     summary = db.read_sql(
@@ -124,6 +126,54 @@ def _load_dashboard(start_date, end_date) -> tuple[pd.DataFrame, pd.DataFrame, p
     return summary, by_branch, by_hour
 
 
+def _load_mtd_summary(month_start: datetime, current_dt: datetime) -> pd.DataFrame:
+    return db.read_sql(
+        f"""
+        SELECT
+            SUM(ISNULL(VentaNetaQ, 0)) AS VentaNetaQ,
+            SUM(ISNULL(Unidades, 0)) AS Unidades,
+            COUNT(DISTINCT CASE WHEN Trn = 'FV' THEN Numero END) AS Facturas,
+            SUM(ISNULL(VentaBruta, 0)) AS VentaBruta,
+            SUM(ISNULL(DescuentoValor, 0)) AS DescuentoQ,
+            SUM(ISNULL(CostoTotal, 0)) AS CostoTotal,
+            SUM(ISNULL(VentaNetaQ, 0)) / 1.12 - SUM(ISNULL(CostoTotal, 0)) AS MargenQ
+        FROM {db.VIEW_VENTAS}
+        WHERE Fecha >= ? AND Fecha <= ?
+        """,
+        (month_start, current_dt),
+    )
+
+
+def _render_kpi_cards(summary_df: pd.DataFrame) -> None:
+    if summary_df is None or summary_df.empty:
+        venta = unidades = facturas = margen = 0.0
+    else:
+        row = summary_df.iloc[0].fillna(0)
+        venta = float(row.get("VentaNetaQ", 0) or 0)
+        unidades = float(row.get("Unidades", 0) or 0)
+        facturas = float(row.get("Facturas", 0) or 0)
+        margen = float(row.get("MargenQ", 0) or 0)
+    ticket = venta / facturas if facturas else 0.0
+    upt = unidades / facturas if facturas else 0.0
+    vr_unidad = venta / unidades if unidades else 0.0
+
+    cols = st.columns(7)
+    with cols[0]:
+        metric_card("Venta Neta Q", money(venta))
+    with cols[1]:
+        metric_card("Unidades", number(unidades))
+    with cols[2]:
+        metric_card("Facturas", number(facturas))
+    with cols[3]:
+        metric_card("Ticket Promedio", money(ticket))
+    with cols[4]:
+        metric_card("UPT", number(upt, 2))
+    with cols[5]:
+        metric_card("Vr Unidad Prom.", money(vr_unidad))
+    with cols[6]:
+        metric_card("Margen", money(margen), percent(margen / (venta / 1.12) if venta else 0), positive=margen >= 0)
+
+
 def _branch_table_css() -> None:
     st.markdown(
         """
@@ -171,6 +221,7 @@ def _branch_table_css() -> None:
         table.wally-branch-summary td {
             text-align: right;
             color: #0f172a;
+            background: #ffffff;
         }
         table.wally-branch-summary td.wally-branch-name {
             text-align: left;
@@ -222,6 +273,21 @@ def _branch_table_css() -> None:
         .wally-status-red {
             background: #fee2e2;
             color: #991b1b;
+        }
+        .wally-branch-summary-wrap.wally-traffic-wrap {
+            width: fit-content;
+            max-width: 100%;
+        }
+        table.wally-branch-summary.wally-traffic-summary {
+            width: max-content;
+            min-width: 0;
+            table-layout: auto;
+        }
+        table.wally-branch-summary.wally-traffic-summary th,
+        table.wally-branch-summary.wally-traffic-summary td {
+            white-space: nowrap;
+            width: auto;
+            padding: 6px 10px;
         }
         </style>
         """,
@@ -299,8 +365,8 @@ def _render_branch_table(data: pd.DataFrame) -> str:
     html.append(
         "<thead><tr>"
         "<th class='wally-group' colspan='2'>Sucursal</th>"
-        "<th class='wally-group' colspan='3'>Ventas</th>"
-        "<th class='wally-group' colspan='3'>KPIS</th>"
+        "<th class='wally-group' colspan='2'>Ventas</th>"
+        "<th class='wally-group' colspan='4'>KPIS</th>"
         "<th class='wally-group wally-margin-group' colspan='2'>Margen</th>"
         "<th class='wally-group' colspan='2'>Descuento</th>"
         "<th class='wally-group' colspan='2'>Participacion</th>"
@@ -335,6 +401,116 @@ def _render_branch_table(data: pd.DataFrame) -> str:
     return "".join(html)
 
 
+def _traffic_total_row(data: pd.DataFrame) -> dict[str, object]:
+    traf = float(data["Tráfico (Personas)"].sum()) if "Tráfico (Personas)" in data else 0
+    homb = float(data["Hombres"].sum()) if "Hombres" in data else 0
+    muj = float(data["Mujeres"].sum()) if "Mujeres" in data else 0
+    desc = float(data["Desconocido"].sum()) if "Desconocido" in data else 0
+    sal = float(data["Salidas (Personas)"].sum()) if "Salidas (Personas)" in data else 0
+    fact = float(data["Facturas (Transacciones)"].sum()) if "Facturas (Transacciones)" in data else 0
+    vent = float(data["Venta Total (Q)"].sum()) if "Venta Total (Q)" in data else 0
+    unid = float(data["Unidades Vendidas"].sum()) if "Unidades Vendidas" in data else 0
+    
+    tasa = (fact / muj * 100.0) if muj > 0 else 0.0
+    v_vis = (vent / traf) if traf > 0 else 0.0
+    ticket = (vent / fact) if fact > 0 else 0.0
+    upt = (unid / fact) if fact > 0 else 0.0
+
+    return {
+        "Ranking": "",
+        "Sucursal": "Total",
+        "Tráfico (Personas)": traf,
+        "Hombres": homb,
+        "Mujeres": muj,
+        "Desconocido": desc,
+        "Salidas (Personas)": sal,
+        "Facturas (Transacciones)": fact,
+        "Tasa Conversión (%)": tasa,
+        "Venta Total (Q)": vent,
+        "Venta por Visitante (Q)": v_vis,
+        "Ticket Promedio (Q)": ticket,
+        "UPT (Unid/Ticket)": upt,
+    }
+
+
+def _render_traffic_branch_table(data: pd.DataFrame) -> str:
+    if data.empty:
+        return "<div class='wally-branch-summary-wrap wally-traffic-wrap'><p style='padding:12px'>No hay datos de tráfico por sucursal para el periodo seleccionado.</p></div>"
+
+    rows = data.copy()
+    if "Ranking" not in rows.columns:
+        rows.insert(0, "Ranking", range(1, len(rows) + 1))
+    
+    total_row = _traffic_total_row(rows)
+    rows = pd.concat([rows, pd.DataFrame([total_row])], ignore_index=True)
+    
+    html = ["<div class='wally-branch-summary-wrap wally-traffic-wrap'><table class='wally-branch-summary wally-traffic-summary'>"]
+    html.append(
+        "<thead><tr>"
+        "<th class='wally-group' colspan='2'>Sucursal</th>"
+        "<th class='wally-group' colspan='5'>Flujo de Tienda</th>"
+        "<th class='wally-group wally-margin-group' colspan='2'>Indicadores de Conversión</th>"
+        "</tr><tr>"
+        "<th>Ranking</th>"
+        "<th>Sucursal</th>"
+        "<th>Tráfico (Personas)</th>"
+        "<th>Hombres</th>"
+        "<th>Mujeres</th>"
+        "<th>Desconocido</th>"
+        "<th>Facturas (Transacciones)</th>"
+        "<th class='wally-margin-column'>Tasa Conversión (%)</th>"
+        "<th>Venta / Visitante Q</th>"
+        "</tr></thead><tbody>"
+    )
+
+    last_index = len(rows) - 1
+    for index, row in rows.iterrows():
+        row_class = "wally-total" if index == last_index else ("wally-alt" if index % 2 else "")
+        html.append(f"<tr class='{row_class}'>")
+        
+        # Ranking
+        rk = str(row.get("Ranking", ""))
+        html.append(f"<td style='text-align:center;'>{escape(rk)}</td>")
+        
+        # Sucursal
+        suc = str(row.get("Sucursal", ""))
+        html.append(f"<td class='wally-branch-name'>{escape(suc)}</td>")
+        
+        # Tráfico (Personas)
+        traf = float(row.get("Tráfico (Personas)", 0) or 0)
+        html.append(f"<td>{number(traf, 0)}</td>")
+
+        # Hombres
+        homb = float(row.get("Hombres", 0) or 0)
+        html.append(f"<td style='color:#1e40af;'>{number(homb, 0)}</td>")
+
+        # Mujeres
+        muj = float(row.get("Mujeres", 0) or 0)
+        html.append(f"<td style='color:#9d174d;'>{number(muj, 0)}</td>")
+
+        # Desconocido
+        desc = float(row.get("Desconocido", 0) or 0)
+        html.append(f"<td style='color:#6b7280;'>{number(desc, 0)}</td>")
+        
+        # Facturas
+        fact = float(row.get("Facturas (Transacciones)", 0) or 0)
+        html.append(f"<td>{number(fact, 0)}</td>")
+        
+        # Tasa Conversión (%)
+        tasa = float(row.get("Tasa Conversión (%)", 0) or 0)
+        tasa_val = tasa / 100.0
+        html.append(f"<td class='wally-margin-column' style='font-weight:850; color:#0369a1;'>{percent(tasa_val)}</td>")
+        
+        # Venta por Visitante (Q)
+        v_vis = float(row.get("Venta por Visitante (Q)", 0) or 0)
+        html.append(f"<td>{money(v_vis)}</td>")
+        
+        html.append("</tr>")
+        
+    html.append("</tbody></table></div>")
+    return "".join(html)
+
+
 def render() -> None:
     _branch_table_css()
     page_title("Resumen Ventas", "Indicadores principales de ventas")
@@ -355,38 +531,44 @@ def render() -> None:
         warning_box("No hay datos para el periodo seleccionado.")
         return
 
-    row = summary.iloc[0].fillna(0)
-    venta = float(row["VentaNetaQ"] or 0)
-    unidades = float(row["Unidades"] or 0)
-    facturas = float(row["Facturas"] or 0)
-    margen = float(row["MargenQ"] or 0)
-    venta_bruta = float(row["VentaBruta"] or 0)
-    descuento = float(row["DescuentoQ"] or 0)
-    ticket = venta / facturas if facturas else 0
-    upt = unidades / facturas if facturas else 0
-    vr_unidad = venta / unidades if unidades else 0
-
-    cols = st.columns(7)
-    with cols[0]:
-        metric_card("Venta Neta Q", money(venta))
-    with cols[1]:
-        metric_card("Unidades", number(unidades))
-    with cols[2]:
-        metric_card("Facturas", number(facturas))
-    with cols[3]:
-        metric_card("Ticket Promedio", money(ticket))
-    with cols[4]:
-        metric_card("UPT", number(upt, 2))
-    with cols[5]:
-        metric_card("Vr Unidad Prom.", money(vr_unidad))
-    with cols[6]:
-        metric_card("Margen", money(margen), percent(margen / (venta / 1.12) if venta else 0), positive=margen >= 0)
+    _render_kpi_cards(summary)
     code_footer(*get_code("dashboard", "report"))
+
+    now_dt = datetime.now().replace(microsecond=0)
+    month_start = now_dt.replace(day=1, hour=0, minute=0, second=0)
+    try:
+        mtd_summary = _load_mtd_summary(month_start, now_dt)
+    except Exception as exc:
+        mtd_summary = pd.DataFrame()
+        st.warning(f"No se pudo cargar el acumulado del mes corriente: {exc}")
+
+    st.markdown(
+        f"<div style='font-size:13px;font-weight:700;color:#334155;margin:6px 0 4px 0;'>"
+        f"Acumulado Mes Corriente ({month_start.strftime('%d/%m/%Y')} – {now_dt.strftime('%d/%m/%Y %H:%M')})"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+    _render_kpi_cards(mtd_summary)
+    code_footer(*get_code("dashboard", "mtd_report"))
 
     section_title("Resumen por Sucursal")
     kpis = kpis_sucursal(by_branch)
     st.markdown(_render_branch_table(kpis), unsafe_allow_html=True)
     code_footer(*get_code("dashboard", "branch_table"))
+
+    # Reporte de Tráfico y Tasa de Conversión por Sucursal (Debajo de T-DASH-01)
+    start_str = start_date.strftime("%Y-%m-%d")
+    end_str = end_date.strftime("%Y-%m-%d")
+    try:
+        from services.traffic_service import get_conversion_rate_report
+        df_traffic_rep = get_conversion_rate_report(start_str, end_str)
+        if not df_traffic_rep.empty:
+            section_title("Tráfico de Personas y Tasa de Conversión por Sucursal")
+            st.markdown(_render_traffic_branch_table(df_traffic_rep), unsafe_allow_html=True)
+            code_footer(*get_code("dashboard", "traffic_table"))
+    except Exception as exc:
+        st.warning(f"No se pudo cargar el reporte de tráfico de cámaras: {exc}")
+
 
     cols = st.columns(2)
     with cols[0]:

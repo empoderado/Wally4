@@ -9,4 +9,8 @@ data/*.sqlite
 data/*.sqlite-shm
 data/*.sqlite-wal
 data/backups/
+data/exports/
+data/maria_uploads/
+data/local_store.db
+scratch/
 .streamlit/

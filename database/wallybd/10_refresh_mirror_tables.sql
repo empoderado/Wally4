@@ -229,6 +229,14 @@ BEGIN TRY
     COMMIT;
     UPDATE Admin.RefrescoMirrorDetalle SET FechaFin = SYSDATETIME(), Estado = 'ok', FilasInsertadas = @FilasFinal, FilasFinal = @FilasFinal WHERE IdDetalle = @IdDetalle;
 
+    /* Depuracion automatica de bitacoras antiguas (conservar ultimos 30 dias) */
+    DELETE FROM Admin.RefrescoMirrorDetalle
+    WHERE FechaInicio < DATEADD(day, -30, SYSDATETIME());
+
+    DELETE FROM Admin.RefrescoMirrorLog
+    WHERE FechaInicio < DATEADD(day, -30, SYSDATETIME())
+      AND IdRefresco <> @IdRefresco;
+
     UPDATE Admin.RefrescoMirrorLog
     SET FechaFin = SYSDATETIME(),
         Estado = 'ok'

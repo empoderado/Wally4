@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pandas as pd
 import streamlit as st
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from services import db
 from services.catalog import get_code
@@ -666,8 +666,8 @@ def _load_risk_mix(where_sql: str, params: list[str]) -> pd.DataFrame:
     )
 
 
-def render() -> None:
-    page_title("Auditoria", "Cambio de vendedor, modificaciones posteriores y notas credito")
+def _render_alertas_tab() -> None:
+    page_title("Auditoría de Ventas", "Cambio de vendedor, modificaciones posteriores y notas crédito")
 
     min_date, max_date = db.min_max_date()
     default_start = max(min_date, max_date - timedelta(days=31))
@@ -825,3 +825,336 @@ def render() -> None:
         file_name=export_filename("wally_auditoria_cambio_vendedor"),
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
+
+
+def _render_toma_fisica_tab() -> None:
+    from services import toma_fisica, exports
+
+    section_title("Toma Física de Inventario por Sucursal")
+
+    if "tf_id_sesion" not in st.session_state:
+        st.session_state["tf_id_sesion"] = None
+    if "tf_dispositivo" not in st.session_state:
+        st.session_state["tf_dispositivo"] = "Terminal-01"
+
+    col_session, col_config = st.columns([2, 1])
+
+    with col_config:
+        st.markdown("##### Dispositivo de Lectura")
+        st.session_state["tf_dispositivo"] = st.text_input(
+            "Identificador del Dispositivo (ej. Laptop 1)",
+            value=st.session_state["tf_dispositivo"],
+            key="tf_dispositivo_input_main",
+        )
+        st.caption("Permite que múltiples portátiles escaneen a la misma auditoría de forma simultánea.")
+
+    with col_session:
+        st.markdown("##### Gestión de Auditorías Físicas")
+        tab_nueva, tab_existente = st.tabs(["Nueva Auditoría", "Unirse a Auditoría (Multiterminal)"])
+
+        with tab_nueva:
+            branches = db.distinct_values(db.VIEW_EXISTENCIA, "Sucursal") or ["SUCURSAL 1"]
+            with st.form("form_nueva_auditoria_main"):
+                sucursal = st.selectbox("Sucursal a Auditar", branches)
+                auditor = st.text_input("Nombre del Auditor Principal", value="")
+                testigo = st.text_input("Testigo de Auditoría", value="")
+                fecha_aud = st.date_input("Fecha de Auditoría", value=datetime.now())
+                tipo_inv_sel = st.radio(
+                    "Alcance de la Toma Física",
+                    ["Tienda Completa (Total)", "Parcial (Solo referencias escaneadas)"],
+                    horizontal=True,
+                    key="tf_tipo_inv_main_radio",
+                    help="Tienda Completa compara contra todo el sistema; Parcial solo calcula sobrantes/faltantes de lo escaneado.",
+                )
+                notas = st.text_input("Notas / Observaciones", value="")
+                btn_crear = st.form_submit_button("Iniciar Auditoría Física", use_container_width=True, type="primary")
+
+                if btn_crear:
+                    if not auditor.strip() or not testigo.strip():
+                        warning_box("Debe ingresar el nombre del Auditor Principal y del Testigo.")
+                    else:
+                        tipo_inv_val = "PARCIAL" if "Parcial" in tipo_inv_sel else "COMPLETA"
+                        new_id = toma_fisica.create_session(
+                            sucursal=sucursal,
+                            auditor_principal=auditor,
+                            testigo=testigo,
+                            fecha_auditoria=fecha_aud.strftime("%Y-%m-%d"),
+                            notas=notas,
+                            tipo_inventario=tipo_inv_val,
+                        )
+                        st.session_state["tf_id_sesion"] = new_id
+                        st.success(f"¡Auditoría creada exitosamente! ID: {new_id} ({tipo_inv_val})")
+                        st.rerun()
+
+        with tab_existente:
+            busqueda_aud = st.text_input("🔍 Buscar Auditorías por Sucursal o Número (ID)", value="", key="tf_busqueda_auditoria_input")
+            sesiones = toma_fisica.list_sessions(search_query=busqueda_aud)
+            if not sesiones:
+                st.info("No hay auditorías registradas. La base de datos está limpia y lista para una nueva toma física.")
+            else:
+                df_ses = pd.DataFrame(sesiones)
+                cols_display = ["id_sesion", "sucursal", "tipo_inventario", "auditor_principal", "testigo", "fecha_auditoria", "hora_inicio", "hora_cierre", "estado"]
+                valid_cols = [c for c in cols_display if c in df_ses.columns]
+                st.dataframe(df_ses[valid_cols], use_container_width=True, height=160)
+
+                opciones = {f"{s['id_sesion']} | {s['sucursal']} [{s.get('tipo_inventario', 'COMPLETA')}] | {s['auditor_principal']} [{s['estado']}]": s['id_sesion'] for s in sesiones}
+                selected_label = st.selectbox("Seleccionar Auditoría para cargar", list(opciones.keys()))
+                if st.button("Cargar / Unirse a Auditoría Seleccionada", use_container_width=True):
+                    st.session_state["tf_id_sesion"] = opciones[selected_label]
+                    st.success(f"Auditoría {st.session_state['tf_id_sesion']} cargada.")
+                    st.rerun()
+
+            with st.expander("⚙️ Opciones de Mantenimiento / Limpieza"):
+                if st.button("🗑️ Limpiar Historial de Auditorías de Prueba", help="Elimina el historial de auditorías de prueba y simulación."):
+                    deleted_count = toma_fisica.clear_all_audit_sessions()
+                    st.session_state["tf_id_sesion"] = None
+                    st.success(f"Se han eliminado {deleted_count} sesiones de prueba y sus lecturas asociadas.")
+                    st.rerun()
+
+    id_sesion = st.session_state.get("tf_id_sesion")
+    if not id_sesion:
+        active_sess = toma_fisica.get_latest_active_session()
+        if active_sess:
+            id_sesion = active_sess["id_sesion"]
+            st.session_state["tf_id_sesion"] = id_sesion
+
+    if not id_sesion:
+        st.info("Por favor inicie una nueva auditoría física o seleccione una existente para realizar lecturas de inventario.")
+        return
+
+    header = toma_fisica.get_session_header(id_sesion)
+    if not header:
+        warning_box(f"La sesión {id_sesion} no se encontró en la base de datos.")
+        st.session_state["tf_id_sesion"] = None
+        return
+
+    st.markdown("---")
+
+    col_h1, col_h2, col_h3, col_h4, col_h5, col_h6 = st.columns(6)
+    with col_h1:
+        metric_card("ID Auditoría", header["id_sesion"])
+    with col_h2:
+        metric_card("Sucursal", header["sucursal"])
+    with col_h3:
+        metric_card("Alcance / Tipo", header.get("tipo_inventario", "COMPLETA"))
+    with col_h4:
+        metric_card("Auditor / Testigo", f"{header['auditor_principal']} / {header['testigo']}")
+    with col_h5:
+        metric_card("Horario Inicio / Fin", f"{header['fecha_auditoria']} | {header['hora_inicio']} - {header['hora_cierre'] or 'En proceso'}")
+    with col_h6:
+        metric_card("Estado", header["estado"])
+
+    col_sav1, col_sav2 = st.columns([3.5, 1], vertical_alignment="center")
+    with col_sav1:
+        st.info("🛡️ **Autoguardado en Tiempo Real Activo:** Cada escaneo se graba inmediatamente en la base de datos local en disco (`data/local_store.db`). No perderá ningún conteo por cierres inesperados.")
+    with col_sav2:
+        json_backup = toma_fisica.create_backup_json(id_sesion)
+        st.download_button(
+            "💾 Respaldar JSON",
+            data=json_backup,
+            file_name=f"backup_auditoria_{id_sesion}.json",
+            mime="application/json",
+            use_container_width=True,
+            help="Descarga una copia de seguridad JSON instantánea con todas las lecturas físicas guardadas.",
+        )
+
+    is_finalizada = (header["estado"] == "FINALIZADA")
+
+    if not is_finalizada:
+        section_title("Ingreso y Escaneo de Existencias")
+        metodo = st.radio(
+            "Método de Lectura de Artículos",
+            ["Opción 1: Escáner Código de Barras (Predeterminado)", "Opción 2: Ingreso Manual (Referencia, Talla, Color)"],
+            horizontal=True,
+        )
+
+        if "Código de Barras" in metodo:
+            with st.form("form_scan_barcode_tab", clear_on_submit=True):
+                col_b1, col_b2, col_b3 = st.columns([3, 1, 1])
+                with col_b1:
+                    cod_input = st.text_input("Código de Barras o Referencia", help="Utilice la pistola escáner de código de barras", key="tf_code_input")
+                with col_b2:
+                    qty_input = st.number_input("Cantidad", min_value=1, value=1, step=1, key="tf_code_qty")
+                with col_b3:
+                    st.write("")
+                    st.write("")
+                    btn_scan = st.form_submit_button("Registrar Escaneo", use_container_width=True, type="primary")
+
+                if btn_scan and cod_input.strip():
+                    try:
+                        res = toma_fisica.record_scan(
+                            id_sesion=id_sesion,
+                            dispositivo_id=st.session_state["tf_dispositivo"],
+                            cod_barras=cod_input.strip(),
+                            cantidad=qty_input,
+                        )
+                        st.toast(f"📦 Escaneado: {res['referencia']} ({res['talla']}/{res['color']}) x{res['cantidad']} unids desde {res['dispositivo_id']}", icon="✅")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Error registrando lectura: {e}")
+
+            st.components.v1.html(
+                """
+                <script>
+                function focusBarcodeInput() {
+                    try {
+                        const doc = window.parent.document;
+                        const inputs = doc.querySelectorAll('input[type="text"]');
+                        for (let i = 0; i < inputs.length; i++) {
+                            const label = inputs[i].getAttribute('aria-label') || '';
+                            if (label.includes('Código de Barras')) {
+                                inputs[i].focus();
+                                break;
+                            }
+                        }
+                    } catch(e) {}
+                }
+                setTimeout(focusBarcodeInput, 50);
+                setTimeout(focusBarcodeInput, 200);
+                </script>
+                """,
+                height=0,
+                width=0,
+            )
+        else:
+            with st.form("form_scan_manual_tab", clear_on_submit=True):
+                col_m1, col_m2, col_m3, col_m4, col_m5 = st.columns([2, 1, 1, 1, 1])
+                with col_m1:
+                    ref_man = st.text_input("Referencia", key="tf_m_ref")
+                with col_m2:
+                    tal_man = st.text_input("Talla", value="UNICA", key="tf_m_talla")
+                with col_m3:
+                    col_man = st.text_input("Color", value="VARIOS", key="tf_m_color")
+                with col_m4:
+                    qty_man = st.number_input("Cantidad", min_value=1, value=1, step=1, key="tf_m_qty")
+                with col_m5:
+                    st.write("")
+                    st.write("")
+                    btn_man = st.form_submit_button("Ingresar Prenda", use_container_width=True, type="primary")
+
+                if btn_man and ref_man.strip():
+                    try:
+                        res = toma_fisica.record_manual_entry(
+                            id_sesion=id_sesion,
+                            dispositivo_id=st.session_state["tf_dispositivo"],
+                            referencia=ref_man,
+                            talla=tal_man,
+                            color=col_man,
+                            cantidad=qty_man,
+                        )
+                        st.toast(f"✍️ Registrado Manual: {res['referencia']} ({res['talla']}/{res['color']}) x{res['cantidad']}", icon="✅")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Error registrando ingreso manual: {e}")
+
+    section_title("Detalle Comparativo de Inventarios")
+    col_filtro1, col_filtro2 = st.columns([2, 1])
+    with col_filtro1:
+        modo_agrupacion = st.radio(
+            "Modo de Agrupación del Reporte",
+            ["Acumulado (Referencia, Color, Talla)", "Detallado por cada lectura realizada"],
+            horizontal=True,
+            key="tf_modo_agrupacion_radio",
+        )
+    with col_filtro2:
+        filtro_estado = st.selectbox("Filtrar Registros", ["Todos", "Solo Sobrantes", "Solo Faltantes", "Solo Conformes"], key="tf_filter_state")
+
+    modo_str = "ACUMULADO" if "Acumulado" in modo_agrupacion else "DETALLADO"
+
+    df_comp, metricas = toma_fisica.calculate_inventory_comparison(id_sesion, modo=modo_str)
+
+    df_show = df_comp.copy()
+    if filtro_estado == "Solo Sobrantes":
+        df_show = df_show[df_show["EstadoItem"] == "SOBRANTE"]
+    elif filtro_estado == "Solo Faltantes":
+        df_show = df_show[df_show["EstadoItem"] == "FALTANTE"]
+    elif filtro_estado == "Solo Conformes":
+        df_show = df_show[df_show["EstadoItem"] == "CONFORME"]
+
+    display_table(df_show, height=350, show_total=True)
+    code_footer(*get_code("auditoria", "toma_fisica_table"))
+
+    section_title("Resultados Globales de Inventario Físico")
+    c1, c2, c3, c4, c5 = st.columns(5)
+    with c1:
+        metric_card("Total Físico Escaneado", number(metricas["total_fisico"]))
+    with c2:
+        metric_card("Total Existencia Teórica", number(metricas["total_teorico"]))
+    with c3:
+        metric_card("Sobrantes (Unidades)", number(metricas["total_sobrantes"]))
+    with c4:
+        metric_card("Faltantes (Unidades)", number(metricas["total_faltantes"]))
+    with c5:
+        metric_card("Exactitud de Inventario", f"{metricas['exactitud_pct']:.2f}%")
+
+    section_title("Totales por Estado de Inventario")
+    df_tot_est = toma_fisica.get_totals_by_state(df_comp)
+    display_table(df_tot_est, height=200, show_total=False)
+    code_footer(*get_code("auditoria", "toma_fisica_totales_estado"))
+
+    section_title("Acciones de Cierre y Generación de Reportes")
+    col_a1, col_a2, col_a3 = st.columns(3)
+
+    with col_a1:
+        if not is_finalizada:
+            if st.button("🔒 Finalizar y Cerrar Auditoría Física", use_container_width=True, type="primary"):
+                toma_fisica.finish_session(id_sesion)
+                st.success("La auditoría ha sido finalizada y cerrada.")
+                st.rerun()
+        else:
+            st.info("Esta toma física ya se encuentra CERRADA.")
+
+    with col_a2:
+        st.markdown(f"##### 📄 Reporte 1: Toma Física ({modo_str})")
+        excel_tf = exports.export_toma_fisica_excel(id_sesion, modo=modo_str)
+        pdf_tf = exports.export_toma_fisica_pdf(id_sesion, modo=modo_str)
+        st.download_button(
+            "📊 Exportar Toma Física a Excel",
+            data=excel_tf,
+            file_name=exports.export_filename(f"toma_fisica_{id_sesion}_{modo_str.lower()}", "xlsx"),
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+        )
+        st.download_button(
+            "📕 Exportar Toma Física a PDF",
+            data=pdf_tf,
+            file_name=exports.export_filename(f"toma_fisica_{id_sesion}_{modo_str.lower()}", "pdf"),
+            mime="application/pdf",
+            use_container_width=True,
+        )
+        code_footer(*get_code("auditoria", "toma_fisica_report"))
+
+    with col_a3:
+        st.markdown("##### 📑 Reporte 2: Documentos de Ajuste")
+        excel_da = exports.export_documentos_ajuste_excel(id_sesion)
+        pdf_da = exports.export_documentos_ajuste_pdf(id_sesion)
+        st.download_button(
+            "📊 Exportar Documentos Ajuste a Excel",
+            data=excel_da,
+            file_name=exports.export_filename(f"documentos_ajuste_{id_sesion}", "xlsx"),
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+        )
+        st.download_button(
+            "📕 Exportar Documentos Ajuste a PDF",
+            data=pdf_da,
+            file_name=exports.export_filename(f"documentos_ajuste_{id_sesion}", "pdf"),
+            mime="application/pdf",
+            use_container_width=True,
+        )
+        code_footer(*get_code("auditoria", "documentos_ajuste"))
+
+
+def render() -> None:
+    page_title("Auditoría", "Control de ventas, alertas y toma física de inventarios")
+
+    tab_alertas, tab_toma_fisica = st.tabs(
+        ["Alertas de Ventas & Cambios", "Toma Física de Inventarios"]
+    )
+
+    with tab_alertas:
+        _render_alertas_tab()
+
+    with tab_toma_fisica:
+        _render_toma_fisica_tab()
+

@@ -10,11 +10,62 @@ def detect_intent(text: str) -> str:
     if override:
         return override
 
+    raw_normalized = normalize_text(text)
+    if has_any(
+        raw_normalized,
+        [
+            "borrar",
+            "eliminar",
+            "actualizar base",
+            "modificar base",
+            "modificar datos",
+            "insertar",
+            "alterar",
+            "drop ",
+            "delete ",
+            "update ",
+            "insert ",
+            "truncate ",
+        ],
+    ):
+        return "forbidden"
+
+    # Detectar nuevos dominios de Wally (Solo Lectura) antes de enriquecer con alias genericos
+    if has_any(raw_normalized, ["briefing", "resumen ejecutivo", "corte ejecutivo", "panorama general", "resumen 360"]):
+        return "executive_briefing"
+
+    if has_any(raw_normalized, ["diagnostico 360", "score 360", "salud de tienda", "salud comercial", "semaforo de tienda", "diagnostico de tienda", "diagnostico ejecutivo"]):
+        return "store_diagnostic_360"
+
+    if has_any(raw_normalized, ["trafico", "camara", "camaras", "ulucu", "visitantes", "afluencia", "tasa de conversion", "conversion de tienda", "peatones"]):
+        return "traffic_conversion"
+
+    if has_any(raw_normalized, ["presupuesto", "presupuestado", "cumplimiento de meta", "cumplimiento de presupuesto", "contra meta", "meta de venta", "metas de venta", "meta del mes", "meta comercial"]):
+        return "budget_compliance"
+
+    if has_any(raw_normalized, ["auditoria", "cambio de vendedor", "cambios de vendedor", "post pago", "posterior al pago", "post cierre", "posterior al cierre", "riesgo de fraude", "nota de credito", "notas de credito"]):
+        return "audit_alerts"
+
+    if has_any(raw_normalized, ["traslado", "traslados", "fifo", "redistribuir", "redistribucion"]):
+        return "transfer_suggestions"
+
+    if has_any(raw_normalized, ["rotacion", "velocidad de venta", "entradas de inventario", "unidades entradas"]):
+        return "rotation_analysis"
+
+    if has_any(raw_normalized, ["cumplimiento de pedido", "cumplimiento de pedidos", "conciliacion de embarque", "incidencias de pedido", "pedidos confirmados", "estado de pedidos"]):
+        return "orders_compliance"
+
+    if has_any(raw_normalized, ["turno", "turnos", "colaboradores", "plantilla de personal", "empleados activos", "horario de tienda"]):
+        return "staff_shifts"
+
+    if has_any(raw_normalized, ["precio", "precios", "cuanto cuesta", "cuanto vale", "lista de precios", "referencias basicas", "catalogo de basicos", "prendas basicas"]):
+        return "price_lookup"
+
+    if has_any(raw_normalized, ["crm", "clientes en riesgo", "clientes inactivos", "clientes sin compra", "fuga de clientes", "cartera de clientes", "llamadas crm", "gestiones crm"]):
+        return "crm_analysis"
+
     text = enrich_question(text)
     normalized = normalize_text(text)
-
-    if has_any(normalized, ["borrar", "eliminar", "actualizar base", "modificar base", "drop", "delete", "update"]):
-        return "forbidden"
 
     if has_any(normalized, ["inventario", "existencia", "stock"]):
         if has_any(normalized, ["embarque", "embarques"]):
@@ -80,7 +131,7 @@ def detect_intent(text: str) -> str:
             return "sales_by_branch"
         return "sales_summary"
 
-    if has_any(normalized, ["ayuda", "que puedes hacer", "opciones"]):
+    if has_any(normalized, ["ayuda", "que puedes hacer", "opciones", "capacidades", "comandos"]):
         return "help"
 
     return infer_intent_from_semantics(text) or "unknown"

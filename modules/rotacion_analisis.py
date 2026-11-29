@@ -461,8 +461,8 @@ def render() -> None:
         color: #1e293b;
     }
     .custom-report-table th {
-        background-color: #f8fafc;
-        color: #000000 !important;
+        background-color: #f1f5f9;
+        color: #0f172a !important;
         font-weight: 800 !important;
         text-align: center;
         padding: 10px 8px;
@@ -475,8 +475,10 @@ def render() -> None:
         border: 1px solid #e2e8f0;
         text-align: center;
         vertical-align: middle;
+        background-color: #ffffff;
+        color: #1e293b;
     }
-    .custom-report-table tr:hover {
+    .custom-report-table tr:hover td {
         background-color: #f8fafc;
     }
     </style>

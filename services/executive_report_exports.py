@@ -36,11 +36,13 @@ from services.charts import build_branch_chart, build_line_chart, build_daily_ch
 REPORT_TITLES = {
     "R-DASH-01": "KPIs Ventas",
     "T-DASH-01": "Resumen por sucursal",
+    "T-DASH-02": "Tráfico y Tasa de Conversión por Sucursal",
     "T-GER-05": "Análisis de desempeño comercial por línea",
     "T-GER-04": "Comparativo 4 años rango fecha",
     "T-GER-03": "Tendencia de facturación por día contra históricos",
     "T-EXI-02": "Rotación por Embarque (15)",
 }
+
 
 MARGIN_CM = 1
 MARGIN_INCHES = MARGIN_CM / 2.54
@@ -333,7 +335,9 @@ def build_pdf_table(code: str, frame: pd.DataFrame, available_width: float, year
         data = data[["Ranking", "Sucursal", "Unidades", "VentaNetaQ", "Facturas", "Upt", "FactProm", "VrPromedioUnidad", "MargenQ", "%Margen", "DescuentoQ", "%Desc", "%VentaSuc", "Semáforo"]]
     elif code == "T-GER-05":
         data = _line_performance_total(data)
-        data = data[["Linea", "StockUnidades", "VentasUnidades", "VentaQ", "VentaDolar", "PorcVenta", "PresupuestoUnidades", "PresupuestoVenta", "CumplUnidades", "CumplVenta"]]
+        if "StockDisenos" not in data.columns:
+            data["StockDisenos"] = 0
+        data = data[["Linea", "StockDisenos", "StockUnidades", "VentasUnidades", "VentaQ", "VentaDolar", "PorcVenta", "PresupuestoUnidades", "PresupuestoVenta", "CumplUnidades", "CumplVenta"]]
     elif code == "T-GER-04":
         data = _branch_range_total(data)
         data = data[["Ranking", "Sucursal", "Historico2023Unid", "Historico2023VentaNeta", "Historico2024Unid", "Historico2024VentaNeta", "AnioAnteriorUnid", "AnioAnteriorVentaNeta", "HoyUnid", "HoyVentaNeta", "VariacionUnidPct", "VariacionVentaPct"]]
@@ -358,10 +362,10 @@ def build_pdf_table(code: str, frame: pd.DataFrame, available_width: float, year
         col_widths = [w * (available_width / total_raw) for w in raw_widths]
         
     elif code == "T-GER-05":
-        col_headers = ["Línea", "Stock", "Vtas Unid", "Venta (Q)", "Venta (USD)", "% Vta", "Pto Unid", "Pto Vta (Q)", "% C. Unid", "% C. Vta"]
-        col_alignments = [0, 2, 2, 2, 2, 2, 2, 2, 2, 2]
-        col_formats = ['text', 'int', 'int', 'money', 'usd', 'percent_raw', 'int', 'money', 'percent_raw', 'percent_raw']
-        raw_widths = [110, 55, 55, 75, 75, 55, 60, 75, 60, 60]
+        col_headers = ["Línea", "Diseños", "Stock Unid", "Vtas Unid", "Venta (Q)", "Venta (USD)", "% Vta", "Pto Unid", "Pto Vta (Q)", "% C. Unid", "% C. Vta"]
+        col_alignments = [0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+        col_formats = ['text', 'int', 'int', 'money', 'usd', 'percent_raw', 'int', 'money', 'percent_raw', 'percent_raw', 'percent_raw']
+        raw_widths = [100, 45, 55, 55, 75, 75, 55, 60, 75, 60, 60]
         total_raw = sum(raw_widths)
         col_widths = [w * (available_width / total_raw) for w in raw_widths]
         

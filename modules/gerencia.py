@@ -8,7 +8,7 @@ import plotly.express as px
 import streamlit as st
 
 from services import db
-from services.branches import filter_frame
+from services.branches import filter_frame, normalize_branch
 from services.catalog import get_code
 from services.charts import WALLY_COLORS, apply_chart_theme
 from services.exports import dataframe_to_excel_bytes, export_filename
@@ -51,6 +51,7 @@ def _elapsed_hours(selected_date: date) -> list[int]:
     return list(range(8, last_hour + 1))
 
 
+@st.cache_data(ttl=300, show_spinner=False)
 def _load_hourly_comparison(selected_date: date) -> tuple[pd.DataFrame, dict[str, int]]:
     target_dates = _comparison_dates(selected_date)
     year_map = {
@@ -145,6 +146,7 @@ def _same_month_day(source_date: date, target_year: int) -> date:
         return source_date.replace(year=target_year, day=28)
 
 
+@st.cache_data(ttl=300, show_spinner=False)
 def _load_daily_comparison(start_date: date, end_date: date) -> tuple[pd.DataFrame, dict[str, int]]:
     current_year = date.today().year
     year_map = {
@@ -239,7 +241,7 @@ def _load_daily_comparison(start_date: date, end_date: date) -> tuple[pd.DataFra
     return pd.DataFrame(rows), year_map
 
 
-def _load_range_year_comparison(start_date: date, end_date: date) -> pd.DataFrame:
+def _load_range_year_comparison(start_date: date, end_date: date, branch: str = "") -> pd.DataFrame:
     if start_date > end_date:
         start_date, end_date = end_date, start_date
     current_year = date.today().year
@@ -256,6 +258,7 @@ def _load_range_year_comparison(start_date: date, end_date: date) -> pd.DataFram
     if not unique_dates:
         return pd.DataFrame(columns=["Anio", "RangoFecha", "VentaNetaQ", "Unidades"])
 
+    branch_clause = f"AND LOWER(RTRIM(LTRIM(Sucursal))) = LOWER(RTRIM(LTRIM('{branch}')))" if branch else ""
     placeholders = ", ".join("?" for _ in unique_dates)
     raw = db.read_sql(
         f"""
@@ -265,6 +268,7 @@ def _load_range_year_comparison(start_date: date, end_date: date) -> pd.DataFram
             SUM(ISNULL(Unidades, 0)) AS Unidades
         FROM {db.VIEW_VENTAS}
         WHERE CAST(Fecha AS date) IN ({placeholders})
+          {branch_clause}
         GROUP BY YEAR(CAST(Fecha AS date))
         """,
         tuple(day.strftime("%Y-%m-%d") for day in unique_dates),
@@ -289,6 +293,7 @@ def _load_range_year_comparison(start_date: date, end_date: date) -> pd.DataFram
     return pd.DataFrame(rows)
 
 
+@st.cache_data(ttl=300, show_spinner=False)
 def _load_branch_range_comparison(start_date: date, end_date: date) -> tuple[pd.DataFrame, dict[str, int], int]:
     if start_date > end_date:
         start_date, end_date = end_date, start_date
@@ -502,6 +507,7 @@ def _load_branch_today_comparison() -> tuple[pd.DataFrame, dict[str, int], int]:
     return result, year_map, best_year
 
 
+@st.cache_data(ttl=300, show_spinner=False)
 def _load_recent_shipment_summary() -> pd.DataFrame:
     data = db.read_sql(
         f"""
@@ -658,7 +664,7 @@ def _normalize_budget_line(value: object, group_map: dict[str, str]) -> str:
     return group_map.get(line, line)
 
 
-def _read_line_branch_budget(start_date: date, end_date: date) -> pd.DataFrame:
+def _read_line_branch_budget(start_date: date, end_date: date, branch: str = "") -> pd.DataFrame:
     if start_date > end_date:
         start_date, end_date = end_date, start_date
     conn = connect()
@@ -677,7 +683,13 @@ def _read_line_branch_budget(start_date: date, end_date: date) -> pd.DataFrame:
             conn,
             params=(start_date.isoformat(), end_date.isoformat()),
         )
-        data = filter_frame(data, ["Sucursal"])
+        if branch:
+            norm_target = normalize_branch(branch)
+            data["SucursalNorm"] = data["Sucursal"].map(normalize_branch)
+            data = data[data["SucursalNorm"] == norm_target]
+        else:
+            data = filter_frame(data, ["Sucursal"])
+
         if data.empty:
             return pd.DataFrame(columns=["Linea", "PresupuestoUnidades", "PresupuestoVenta"])
         return data.groupby("Linea", as_index=False).agg(
@@ -688,10 +700,13 @@ def _read_line_branch_budget(start_date: date, end_date: date) -> pd.DataFrame:
         conn.close()
 
 
-def _load_line_performance(start_date: date, end_date: date) -> pd.DataFrame:
+@st.cache_data(ttl=300, show_spinner=False)
+def _load_line_performance(start_date: date, end_date: date, branch: str = "") -> pd.DataFrame:
     if start_date > end_date:
         start_date, end_date = end_date, start_date
     sales_line_expr = _line_group_expr(db.VIEW_VENTAS)
+    branch_sales_clause = f"AND LOWER(RTRIM(LTRIM(Sucursal))) = LOWER(RTRIM(LTRIM('{branch}')))" if branch else ""
+    branch_stock_clause = f"AND LOWER(RTRIM(LTRIM(Sucursal))) = LOWER(RTRIM(LTRIM('{branch}')))" if branch else ""
 
     sales = db.read_sql(
         f"""
@@ -715,6 +730,7 @@ def _load_line_performance(start_date: date, end_date: date) -> pd.DataFrame:
         WHERE Fecha >= ? AND Fecha < DATEADD(day, 1, ?)
           AND Trn IN ('FV', 'NC', 'NCC')
           AND {sales_line_expr} <> ''
+          {branch_sales_clause}
         GROUP BY {sales_line_expr}
         """,
         db.date_params(start_date, end_date),
@@ -723,14 +739,16 @@ def _load_line_performance(start_date: date, end_date: date) -> pd.DataFrame:
         f"""
         SELECT
             UPPER(LTRIM(RTRIM(CAST(Linea AS varchar(250))))) AS LineaOriginal,
+            COUNT(DISTINCT Referencia) AS StockDisenos,
             SUM(ISNULL(ExistenciaFisica, 0)) AS StockUnidades
         FROM {db.VIEW_EXISTENCIA}
         WHERE Linea IS NOT NULL
           AND LTRIM(RTRIM(CAST(Linea AS varchar(250)))) <> ''
+          {branch_stock_clause}
         GROUP BY UPPER(LTRIM(RTRIM(CAST(Linea AS varchar(250)))))
         """
     )
-    budget = _read_line_branch_budget(start_date, end_date)
+    budget = _read_line_branch_budget(start_date, end_date, branch=branch)
     group_map = _line_group_mapping(start_date, end_date)
     if not stock.empty and "LineaOriginal" in stock.columns:
         stock["Linea"] = (
@@ -740,13 +758,16 @@ def _load_line_performance(start_date: date, end_date: date) -> pd.DataFrame:
             .str.upper()
             .map(lambda value: group_map.get(value, value))
         )
-        stock = stock.groupby("Linea", as_index=False).agg(StockUnidades=("StockUnidades", "sum"))
+        stock = stock.groupby("Linea", as_index=False).agg(
+            StockDisenos=("StockDisenos", "sum"),
+            StockUnidades=("StockUnidades", "sum"),
+        )
     if not budget.empty:
         budget["Linea"] = budget["Linea"].map(lambda value: _normalize_budget_line(value, group_map))
 
     for frame, defaults in [
         (sales, {"Linea": "", "VentasUnidades": 0, "VentaQ": 0}),
-        (stock, {"Linea": "", "StockUnidades": 0}),
+        (stock, {"Linea": "", "StockDisenos": 0, "StockUnidades": 0}),
         (budget, {"Linea": "", "PresupuestoUnidades": 0, "PresupuestoVenta": 0}),
     ]:
         for column, default in defaults.items():
@@ -763,7 +784,7 @@ def _load_line_performance(start_date: date, end_date: date) -> pd.DataFrame:
 
     data = pd.DataFrame({"Linea": [line for line in line_values if line.strip()]})
     data = (
-        data.merge(stock.groupby("Linea", as_index=False).agg(StockUnidades=("StockUnidades", "sum")), on="Linea", how="left")
+        data.merge(stock.groupby("Linea", as_index=False).agg(StockDisenos=("StockDisenos", "sum"), StockUnidades=("StockUnidades", "sum")), on="Linea", how="left")
         .merge(sales.groupby("Linea", as_index=False).agg(VentasUnidades=("VentasUnidades", "sum"), VentaQ=("VentaQ", "sum")), on="Linea", how="left")
         .merge(budget.groupby("Linea", as_index=False).agg(PresupuestoUnidades=("PresupuestoUnidades", "sum"), PresupuestoVenta=("PresupuestoVenta", "sum")), on="Linea", how="left")
         .fillna(0)
@@ -785,10 +806,12 @@ def _load_line_performance(start_date: date, end_date: date) -> pd.DataFrame:
     return data.sort_values(["VentaQ", "VentasUnidades", "Linea"], ascending=[False, False, True]).reset_index(drop=True)
 
 
-def _load_subline_performance(start_date: date, end_date: date) -> pd.DataFrame:
+def _load_subline_performance(start_date: date, end_date: date, branch: str = "") -> pd.DataFrame:
     if start_date > end_date:
         start_date, end_date = end_date, start_date
     sales_line_expr = _line_group_expr(db.VIEW_VENTAS)
+    branch_sales_clause = f"AND LOWER(RTRIM(LTRIM(Sucursal))) = LOWER(RTRIM(LTRIM('{branch}')))" if branch else ""
+    branch_stock_clause = f"AND LOWER(RTRIM(LTRIM(Sucursal))) = LOWER(RTRIM(LTRIM('{branch}')))" if branch else ""
 
     sales = db.read_sql(
         f"""
@@ -814,6 +837,7 @@ def _load_subline_performance(start_date: date, end_date: date) -> pd.DataFrame:
           AND Trn IN ('FV', 'NC', 'NCC')
           AND {sales_line_expr} <> ''
           AND DescSubLinea IS NOT NULL AND LTRIM(RTRIM(CAST(DescSubLinea AS varchar(250)))) <> ''
+          {branch_sales_clause}
         GROUP BY {sales_line_expr}, UPPER(LTRIM(RTRIM(CAST(DescSubLinea AS varchar(250)))))
         """,
         db.date_params(start_date, end_date),
@@ -823,10 +847,12 @@ def _load_subline_performance(start_date: date, end_date: date) -> pd.DataFrame:
         SELECT
             UPPER(LTRIM(RTRIM(CAST(Linea AS varchar(250))))) AS LineaOriginal,
             UPPER(LTRIM(RTRIM(CAST(DescSubLinea AS varchar(250))))) AS Sublinea,
+            COUNT(DISTINCT Referencia) AS StockDisenos,
             SUM(ISNULL(ExistenciaFisica, 0)) AS StockUnidades
         FROM {db.VIEW_EXISTENCIA}
         WHERE Linea IS NOT NULL AND LTRIM(RTRIM(CAST(Linea AS varchar(250)))) <> ''
           AND DescSubLinea IS NOT NULL AND LTRIM(RTRIM(CAST(DescSubLinea AS varchar(250)))) <> ''
+          {branch_stock_clause}
         GROUP BY UPPER(LTRIM(RTRIM(CAST(Linea AS varchar(250))))), UPPER(LTRIM(RTRIM(CAST(DescSubLinea AS varchar(250)))))
         """
     )
@@ -839,11 +865,14 @@ def _load_subline_performance(start_date: date, end_date: date) -> pd.DataFrame:
             .str.upper()
             .map(lambda value: group_map.get(value, value))
         )
-        stock = stock.groupby(["Linea", "Sublinea"], as_index=False).agg(StockUnidades=("StockUnidades", "sum"))
+        stock = stock.groupby(["Linea", "Sublinea"], as_index=False).agg(
+            StockDisenos=("StockDisenos", "sum"),
+            StockUnidades=("StockUnidades", "sum"),
+        )
 
     for frame, defaults in [
         (sales, {"Linea": "", "Sublinea": "", "VentasUnidades": 0, "VentaQ": 0}),
-        (stock, {"Linea": "", "Sublinea": "", "StockUnidades": 0}),
+        (stock, {"Linea": "", "Sublinea": "", "StockDisenos": 0, "StockUnidades": 0}),
     ]:
         for column, default in defaults.items():
             if column not in frame.columns:
@@ -886,7 +915,7 @@ def _load_subline_performance(start_date: date, end_date: date) -> pd.DataFrame:
     ).drop(columns=["LineaTotalStock"]).reset_index(drop=True)
 
     # Load budget mapping by line for subtotals
-    budget = _read_line_branch_budget(start_date, end_date)
+    budget = _read_line_branch_budget(start_date, end_date, branch=branch)
     if not budget.empty:
         budget["Linea"] = budget["Linea"].map(lambda value: _normalize_budget_line(value, group_map))
         budget_grouped = budget.groupby("Linea", as_index=False).agg(
@@ -926,6 +955,7 @@ def _load_subline_performance(start_date: date, end_date: date) -> pd.DataFrame:
         final_rows.append({
             "Linea": line,
             "Sublinea": "Subtotal",
+            "StockDisenos": line_data["StockDisenos"].sum(),
             "StockUnidades": line_data["StockUnidades"].sum(),
             "VentasUnidades": sub_ventas_unidades,
             "VentaQ": sub_venta_q,
@@ -1019,7 +1049,7 @@ def _load_gerencia(selected_date: date, daily_start: date, daily_end: date) -> t
 
 def render() -> None:
     today = date.today()
-    filter_cols = st.columns([1, 1.35, 1, 1])
+    filter_cols = st.columns([0.9, 1.25, 0.95, 0.95, 0.8], vertical_alignment="bottom")
     with filter_cols[0]:
         selected_date = st.date_input(
             "Fecha analisis",
@@ -1048,6 +1078,11 @@ def render() -> None:
 
         with filter_cols[3]:
             daily_end = st.date_input("Fecha fin", value=today, key="gerencia_daily_end")
+
+    with filter_cols[4]:
+        if st.button("🔄 Actualizar", key="gerencia_btn_refresh_range", use_container_width=True):
+            db.clear_query_cache()
+            st.rerun()
 
     try:
         (
@@ -1192,7 +1227,7 @@ def render() -> None:
 
 def render_producto() -> None:
     today = date.today()
-    filter_cols = st.columns([1, 1.35, 1, 1])
+    filter_cols = st.columns([0.9, 1.25, 0.95, 0.95, 0.8], vertical_alignment="bottom")
     with filter_cols[0]:
         selected_date = st.date_input(
             "Fecha analisis",
@@ -1218,6 +1253,11 @@ def render_producto() -> None:
             daily_start = st.date_input("Fecha inicio", value=today.replace(day=1), key="gerencia_prod_daily_start")
         with filter_cols[3]:
             daily_end = st.date_input("Fecha fin", value=today, key="gerencia_prod_daily_end")
+
+    with filter_cols[4]:
+        if st.button("🔄 Actualizar", key="gerencia_prod_btn_refresh_range", use_container_width=True):
+            db.clear_query_cache()
+            st.rerun()
 
     try:
         (

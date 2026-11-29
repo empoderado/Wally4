@@ -53,6 +53,7 @@ def _default_dates() -> tuple[date, date]:
     return today.replace(day=1), today
 
 
+@st.cache_data(ttl=300, show_spinner=False)
 def _load_sales_summary(start_date: date, end_date: date) -> tuple[pd.DataFrame, pd.DataFrame]:
     start, end = db.date_params(start_date, end_date)
     summary = db.read_sql(
@@ -499,6 +500,19 @@ def render() -> None:
     st.markdown(_render_branch_table(report["branch_kpis"]), unsafe_allow_html=True)
     st.plotly_chart(build_branch_chart(report["branch_kpis"], height=300), use_container_width=True, key="report_branch_chart")
     code_footer(*get_code("dashboard", "branch_table"))
+
+    # Reporte de Tráfico y Tasa de Conversión por Sucursal (Debajo de T-DASH-01)
+    try:
+        from services.traffic_service import get_conversion_rate_report
+        from modules.dashboard_wally import _render_traffic_branch_table
+        df_traffic_rep = get_conversion_rate_report(start_date.strftime("%Y-%m-%d"), end_date.strftime("%Y-%m-%d"))
+        if not df_traffic_rep.empty:
+            section_title("Tráfico de Personas y Tasa de Conversión por Sucursal")
+            st.markdown(_render_traffic_branch_table(df_traffic_rep), unsafe_allow_html=True)
+            code_footer(*get_code("dashboard", "traffic_table"))
+    except Exception as exc:
+        st.warning(f"No se pudo cargar el reporte de tráfico de cámaras: {exc}")
+
 
     section_title("Analisis de Desempeno Comercial por Linea")
     render_line_performance_table(report["line_performance"])

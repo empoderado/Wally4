@@ -336,6 +336,7 @@ def _report_css() -> None:
         table.wally-advisors td {
             text-align: right;
             color: #0f172a;
+            background: #ffffff;
         }
         table.wally-advisors td.wally-branch,
         table.wally-advisors td.wally-advisor {
@@ -590,6 +591,10 @@ def render() -> None:
             db.distinct_values(db.VIEW_VENTAS, "Sucursal", where=rango_fecha),
             format_func=format_sucursal
         )
+        if st.session_state.get("authenticated") and st.session_state.get("user_role") == "Encargado Tienda":
+            assigned_branch = st.session_state.get("user_branch")
+            if assigned_branch:
+                sucursales = [assigned_branch]
         vendedores = optional_multiselect("Asesor", db.distinct_values(db.VIEW_VENTAS, "Vendedor", where=rango_fecha))
     except Exception as exc:
         st.error("No se pudieron cargar filtros de asesores.")

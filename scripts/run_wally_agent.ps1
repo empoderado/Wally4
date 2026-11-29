@@ -34,7 +34,18 @@ if (-not (Test-Path ".env")) {
 
 Ensure-WallyAgentVenv -AppPath $AppPath
 
+$logsDir = Join-Path $AppPath "logs"
+if (-not (Test-Path $logsDir)) {
+    New-Item -ItemType Directory -Path $logsDir -Force | Out-Null
+}
+
 $env:PYTHONPATH = $AppPath
 $appHost = Get-EnvValue -Key "APP_HOST" -Default "127.0.0.1"
-$appPort = Get-EnvValue -Key "APP_PORT" -Default "8503"
-& ".\.venv\Scripts\streamlit.exe" run "app.py" --server.address $appHost --server.port $appPort
+$appPort = Get-EnvValue -Key "APP_PORT" -Default "8504"
+$venvPython = Join-Path $AppPath ".venv\Scripts\python.exe"
+$logFile = Join-Path $logsDir "wally_web.log"
+
+$ErrorActionPreference = "Continue"
+& "$venvPython" -m streamlit run "app.py" --server.address $appHost --server.port $appPort --server.headless true > "$logFile" 2>&1
+
+

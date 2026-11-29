@@ -17,6 +17,13 @@ try:
 except ImportError:  # pragma: no cover
     pyodbc = None
 
+try:
+    import sqlalchemy as sa
+    import urllib.parse
+except ImportError:  # pragma: no cover
+    sa = None
+    urllib = None
+
 
 warnings.filterwarnings("ignore", message="pandas only supports SQLAlchemy")
 
@@ -26,7 +33,20 @@ VIEW_ENTRADAS = "dbo.VwEntradasInventario"
 VIEW_CRM = "dbo.VwClienteResumenCRM"
 VIEW_AUDITORIA_CAMBIO_VENDEDOR = "dbo.vw_AuditoriaCambioVendedor"
 VIEW_COLABORADORES_TURNO = "dbo.VwColaboradoresTurno"
-AUTHORIZED_VIEWS = {VIEW_VENTAS, VIEW_EXISTENCIA, VIEW_ENTRADAS, VIEW_CRM, VIEW_AUDITORIA_CAMBIO_VENDEDOR, VIEW_COLABORADORES_TURNO}
+VIEW_USUARIO_ROL = "dbo.WallyUsuarioRol"
+VIEW_PERMISO_ROL = "dbo.WallyPermisoRol"
+VIEW_REF_PRECIO = "dbo.VwRef_Precio"
+AUTHORIZED_VIEWS = {
+    VIEW_VENTAS,
+    VIEW_EXISTENCIA,
+    VIEW_ENTRADAS,
+    VIEW_CRM,
+    VIEW_AUDITORIA_CAMBIO_VENDEDOR,
+    VIEW_COLABORADORES_TURNO,
+    VIEW_USUARIO_ROL,
+    VIEW_PERMISO_ROL,
+    VIEW_REF_PRECIO,
+}
 VIEW_BRANCH_COLUMNS = {
     VIEW_VENTAS: "Sucursal",
     VIEW_EXISTENCIA: "Sucursal",
@@ -98,10 +118,56 @@ def resolve_sql_driver(preferred_driver: str) -> str:
     return preferred_driver
 
 
+_SQLALCHEMY_ENGINE = None
+_ENGINE_LOCK = RLock()
+
+
+def get_sqlalchemy_engine():
+    global _SQLALCHEMY_ENGINE
+    if sa is None or urllib is None:
+        return None
+    if _SQLALCHEMY_ENGINE is None:
+        with _ENGINE_LOCK:
+            if _SQLALCHEMY_ENGINE is None:
+                raw_conn = connection_string()
+                conn_url = "mssql+pyodbc:///?odbc_connect=" + urllib.parse.quote_plus(raw_conn)
+                _SQLALCHEMY_ENGINE = sa.create_engine(
+                    conn_url,
+                    pool_size=15,
+                    max_overflow=25,
+                    pool_pre_ping=True,
+                    pool_recycle=3600,
+                    fast_executemany=True,
+                )
+    return _SQLALCHEMY_ENGINE
+
+
 def get_connection():
     if pyodbc is None:
         raise RuntimeError("Falta instalar pyodbc. Ejecute pip install -r requirements.txt.")
     return pyodbc.connect(connection_string(), timeout=30)
+
+
+def dreler_connection_string() -> str:
+    load_environment()
+    driver = resolve_sql_driver(env_value("SQL_DRIVER", "ODBC Driver 17 for SQL Server"))
+    server = env_value("SQL_SERVER", "NAZGUL\\SB23")
+    database = "DrelerBD"
+    username = env_value("SQL_USERNAME")
+    password = env_value("SQL_PASSWORD")
+    trusted = env_value("SQL_TRUSTED_CONNECTION", "yes").lower() in {"yes", "true", "1", "si"}
+    parts = [f"DRIVER={{{driver}}}", f"SERVER={server}", f"DATABASE={database}", "TrustServerCertificate=yes"]
+    if trusted:
+        parts.append("Trusted_Connection=yes")
+    else:
+        parts.extend([f"UID={username}", f"PWD={password}"])
+    return ";".join(parts)
+
+
+def get_dreler_db_connection():
+    if pyodbc is None:
+        raise RuntimeError("Falta instalar pyodbc. Ejecute pip install -r requirements.txt.")
+    return pyodbc.connect(dreler_connection_string(), timeout=15)
 
 
 def _query_cache_key(query: str, params: tuple) -> tuple[str, tuple]:
@@ -112,6 +178,15 @@ def _query_cache_key(query: str, params: tuple) -> tuple[str, tuple]:
 def _read_sql_uncached(query: str, params: tuple) -> pd.DataFrame:
     if use_mock_data():
         return mock_read_sql(query, params=params)
+    
+    engine = get_sqlalchemy_engine()
+    if engine is not None:
+        try:
+            return pd.read_sql(query, engine, params=params, dtype_backend="pyarrow")
+        except Exception:
+            # Fallback seguro con pyodbc tradicional
+            pass
+
     conn = get_connection()
     try:
         return pd.read_sql(query, conn, params=params)
@@ -123,9 +198,18 @@ def _apply_branch_scope(query: str) -> str:
     from services.branches import sql_excluded_branch_values
 
     excluded_values = sql_excluded_branch_values()
-    if not excluded_values:
+    user_branch = None
+    try:
+        import streamlit as st
+        if st.session_state.get("authenticated") and st.session_state.get("user_role") == "Encargado Tienda":
+            user_branch = st.session_state.get("user_branch")
+    except Exception:
+        pass
+
+    if not excluded_values and not user_branch:
         return query
-    literals = sql_literal_list(excluded_values)
+
+    literals = sql_literal_list(excluded_values) if excluded_values else "''"
     scope_names = {
         VIEW_VENTAS: "WallyScopeVentas",
         VIEW_EXISTENCIA: "WallyScopeExistencia",
@@ -138,11 +222,22 @@ def _apply_branch_scope(query: str) -> str:
     for view_name, column_name in VIEW_BRANCH_COLUMNS.items():
         if view_name.lower() not in query.lower():
             continue
+        if view_name == VIEW_EXISTENCIA and user_branch:
+            continue
         scope_name = scope_names[view_name]
-        condition = (
-            f"UPPER(LTRIM(RTRIM(CAST({column_name} AS varchar(250))))) "
-            f"NOT IN ({literals})"
-        )
+        
+        if user_branch:
+            # Eliminar comillas simples por seguridad contra inyección de SQL
+            safe_branch = user_branch.replace("'", "").upper().strip()
+            condition = (
+                f"UPPER(LTRIM(RTRIM(CAST({column_name} AS varchar(250))))) = '{safe_branch}'"
+            )
+        else:
+            condition = (
+                f"UPPER(LTRIM(RTRIM(CAST({column_name} AS varchar(250))))) "
+                f"NOT IN ({literals})"
+            )
+        
         ctes.append(f"{scope_name} AS (SELECT * FROM {view_name} WHERE {condition})")
         scoped = re.sub(re.escape(view_name), scope_name, scoped, flags=re.IGNORECASE)
     if not ctes:
@@ -705,6 +800,65 @@ def mock_read_sql(query: str, params: tuple | list | None = None) -> pd.DataFram
                 },
             ]
         )
+    if "from dbo.vwref_precio" in normalized:
+        return pd.DataFrame(
+            [
+                {"Referencia": "S506345", "Precio": 899.00},
+                {"Referencia": "DFS740180A", "Precio": 1099.00},
+                {"Referencia": "S163469", "Precio": 699.00},
+            ]
+        )
+    if "from dbo.vwclienteresumencrm" in normalized:
+        if "count(distinct numerocliente)" in normalized:
+            return pd.DataFrame(
+                [
+                    {
+                        "TotalClientes": 1450,
+                        "ClientesActivos": 620,
+                        "ClientesEnRiesgo": 340,
+                        "ClientesInactivos": 490,
+                    }
+                ]
+            )
+        return pd.DataFrame(
+            [
+                {
+                    "NumeroCliente": "C001",
+                    "NitDpi": "1234567",
+                    "Cliente": "CLIENTE VIP OAKLAND",
+                    "Telefono": "5555-1111",
+                    "Celular": "5555-1111",
+                    "Email": "vip@example.com",
+                    "FechaUltimaCompra": today,
+                    "DiasSinCompra": 75,
+                    "SegmentoSinCompra": "61 a 90 dias",
+                    "SucursalPreferida": "OAKLAND",
+                    "VendedorUltimaFactura": "MARIA VALLE",
+                    "FacturasTotales": 12,
+                    "UnidadesTotales": 38,
+                    "VentaNetaTotal": 28400.0,
+                    "UnidadesFullPrecio": 30,
+                    "UnidadesPromocion": 8,
+                    "PorcentajeFullPrecio": 78.9,
+                    "PorcentajePromocion": 21.1,
+                }
+            ]
+        )
+    if "from dbo.vwentradasinventario" in normalized:
+        return pd.DataFrame(
+            [
+                {
+                    "Sucursal": "OAKLAND",
+                    "Referencia": "S506345",
+                    "Linea": "JEAN",
+                    "CodEmbarqueAbreviado": "E13-26",
+                    "UnidadesEntrada": 120,
+                    "Entradas": 120,
+                    "FechaEntrada": today,
+                    "MinFechaEntrada": today,
+                }
+            ]
+        )
     return pd.DataFrame()
 
 
@@ -733,3 +887,504 @@ def _filter_mock_by_params(df: pd.DataFrame, params: list) -> pd.DataFrame:
     if not selected:
         return df
     return df[df["Sucursal"].str.upper().isin(selected)].reset_index(drop=True)
+
+
+def get_crm_kpis(start_date: date, end_date: date, branch: str = "") -> dict:
+    from datetime import date
+    start_str, end_str = date_params(start_date, end_date)
+    branch_clean = branch.strip() if branch else ""
+    is_all_branches = not branch_clean or branch_clean.lower() in ("todas", "todos", "all")
+
+    branch_sales = "" if is_all_branches else f"AND LOWER(RTRIM(LTRIM(Sucursal))) = LOWER(RTRIM(LTRIM('{branch_clean}')))"
+    branch_crm = "" if is_all_branches else f"AND LOWER(RTRIM(LTRIM(SucursalPreferida))) = LOWER(RTRIM(LTRIM('{branch_clean}')))"
+
+    # 1. Clientes Nuevos (primera compra registrada dentro del rango seleccionado)
+    sql_new = f"""
+        SELECT COUNT(DISTINCT Cliente) AS ClientesNuevos
+        FROM dbo.VwFacturaConImpuesto
+        WHERE Cliente IS NOT NULL AND RTRIM(LTRIM(Cliente)) <> ''
+        {branch_sales}
+        GROUP BY Cliente
+        HAVING CAST(MIN(FechaDocumento) AS DATE) BETWEEN '{start_str}' AND '{end_str}'
+    """
+    try:
+        df_new = read_sql(sql_new, apply_branch_filter=False)
+        clientes_nuevos = len(df_new)
+    except Exception:
+        clientes_nuevos = 0
+
+    # 2. Resumen General de CRM
+    sql_summary = f"""
+        SELECT 
+            COUNT(DISTINCT NumeroCliente) AS TotalClientes,
+            ISNULL(SUM(CASE WHEN DiasSinCompra <= 60 THEN 1 ELSE 0 END), 0) AS ClientesActivos,
+            ISNULL(SUM(CASE WHEN DiasSinCompra BETWEEN 61 AND 120 THEN 1 ELSE 0 END), 0) AS ClientesEnRiesgo,
+            ISNULL(SUM(CASE WHEN DiasSinCompra > 120 THEN 1 ELSE 0 END), 0) AS ClientesInactivos
+        FROM {VIEW_CRM}
+        WHERE 1=1 {branch_crm}
+    """
+    try:
+        df_sum = read_sql(sql_summary, apply_branch_filter=False)
+        tot = int(df_sum["TotalClientes"].iloc[0]) if not df_sum.empty and pd.notna(df_sum["TotalClientes"].iloc[0]) else 0
+        act = int(df_sum["ClientesActivos"].iloc[0]) if not df_sum.empty and pd.notna(df_sum["ClientesActivos"].iloc[0]) else 0
+        riesgo = int(df_sum["ClientesEnRiesgo"].iloc[0]) if not df_sum.empty and pd.notna(df_sum["ClientesEnRiesgo"].iloc[0]) else 0
+        inact = int(df_sum["ClientesInactivos"].iloc[0]) if not df_sum.empty and pd.notna(df_sum["ClientesInactivos"].iloc[0]) else 0
+    except Exception:
+        tot = act = riesgo = inact = 0
+
+    return {
+        "nuevos": clientes_nuevos,
+        "total": tot,
+        "activos": act,
+        "riesgo": riesgo,
+        "inactivos": inact,
+    }
+
+
+def validar_credenciales_windows(username: str, password: str, domain: str = ".") -> bool:
+    """
+    Valida credenciales contra las cuentas locales de Windows Server.
+    En modo MOCK, acepta claves de prueba locales.
+    """
+    if use_mock_data():
+        user_lower = username.lower().strip()
+        if user_lower in {"administrator", "encargado", "propietario"} and password == "admin":
+            return True
+        return False
+
+    import ctypes
+    try:
+        advapi32 = ctypes.windll.advapi32
+        kernel32 = ctypes.windll.kernel32
+        token = ctypes.c_void_p()
+        
+        # LOGON32_LOGON_INTERACTIVE = 2, LOGON32_PROVIDER_DEFAULT = 0
+        success = advapi32.LogonUserW(
+            ctypes.c_wchar_p(username),
+            ctypes.c_wchar_p(domain),
+            ctypes.c_wchar_p(password),
+            2,
+            0,
+            ctypes.byref(token)
+        )
+        if success:
+            kernel32.CloseHandle(token)
+            return True
+        return False
+    except Exception as exc:
+        print(f"Error al validar credenciales en Windows Server: {exc}")
+        return False
+
+
+def get_usuario_rol(username: str) -> dict | None:
+    """
+    Obtiene el rol y la sucursal asignada de un usuario desde la base de datos.
+    """
+    user_clean = username.lower().strip()
+    
+    if use_mock_data():
+        import sqlite3
+        from services.local_store import connect as connect_sqlite
+        conn = connect_sqlite()
+        try:
+            row = conn.execute(
+                "SELECT WindowsUsername, Rol, SucursalAsignada FROM app_usuario_rol WHERE LOWER(WindowsUsername) = ?",
+                (user_clean,)
+            ).fetchone()
+            if row:
+                return {
+                    "WindowsUsername": row["WindowsUsername"],
+                    "Rol": row["Rol"],
+                    "SucursalAsignada": row["SucursalAsignada"]
+                }
+            return None
+        finally:
+            conn.close()
+
+    # Modo SQL Server Real
+    query = "SELECT WindowsUsername, Rol, SucursalAsignada FROM dbo.WallyUsuarioRol WHERE LOWER(WindowsUsername) = ?"
+    df = read_sql(query, params=[user_clean], apply_branch_filter=False)
+    if not df.empty:
+        row = df.iloc[0]
+        return {
+            "WindowsUsername": row["WindowsUsername"],
+            "Rol": row["Rol"],
+            "SucursalAsignada": row["SucursalAsignada"] if pd.notna(row["SucursalAsignada"]) else None
+        }
+    return None
+
+
+def load_role_pages() -> dict[str, set[str]]:
+    """
+    Carga dinámicamente el mapa de roles y sus páginas permitidas desde la base de datos.
+    """
+    if use_mock_data():
+        from services.local_store import connect as connect_sqlite
+        conn = connect_sqlite()
+        try:
+            df = pd.read_sql("SELECT Rol, Pagina FROM app_permiso_rol", conn)
+        finally:
+            conn.close()
+    else:
+        # Modo SQL Server Real
+        query = "SELECT Rol, Pagina FROM dbo.WallyPermisoRol"
+        df = read_sql(query, apply_branch_filter=False)
+
+    role_pages = {}
+    if not df.empty:
+        for rol, group in df.groupby("Rol"):
+            role_pages[str(rol)] = set(group["Pagina"].dropna().astype(str).tolist())
+            
+    return role_pages
+
+
+def list_usuarios_roles() -> pd.DataFrame:
+    """
+    Obtiene el listado completo de usuarios y sus roles asignados.
+    """
+    if use_mock_data():
+        from services.local_store import connect as connect_sqlite
+        conn = connect_sqlite()
+        try:
+            df = pd.read_sql("SELECT WindowsUsername, Rol, SucursalAsignada, ActualizadoPor, FechaActualizacion FROM app_usuario_rol", conn)
+            return df
+        finally:
+            conn.close()
+
+    # Modo SQL Server Real
+    query = "SELECT WindowsUsername, Rol, SucursalAsignada, ActualizadoPor, FechaActualizacion FROM dbo.WallyUsuarioRol"
+    return read_sql(query, apply_branch_filter=False)
+
+
+def save_usuario_rol(username: str, rol: str, sucursal: str | None, editor: str) -> None:
+    """
+    Guarda o actualiza un usuario y su rol en la base de datos.
+    """
+    user_clean = username.lower().strip()
+    suc_clean = sucursal.strip() if sucursal else None
+    
+    if use_mock_data():
+        from services.local_store import connect as connect_sqlite
+        conn = connect_sqlite()
+        try:
+            conn.execute(
+                """
+                INSERT INTO app_usuario_rol (WindowsUsername, Rol, SucursalAsignada, ActualizadoPor, FechaActualizacion)
+                VALUES (?, ?, ?, ?, datetime('now'))
+                ON CONFLICT(WindowsUsername) DO UPDATE SET
+                    Rol = excluded.Rol,
+                    SucursalAsignada = excluded.SucursalAsignada,
+                    ActualizadoPor = excluded.ActualizadoPor,
+                    FechaActualizacion = excluded.FechaActualizacion
+                """,
+                (user_clean, rol, suc_clean, editor)
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        clear_query_cache()
+        return
+
+    # Modo SQL Server Real
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        query = """
+            MERGE dbo.WallyUsuarioRol AS target
+            USING (SELECT ? AS WindowsUsername) AS source
+            ON target.WindowsUsername = source.WindowsUsername
+            WHEN MATCHED THEN
+                UPDATE SET Rol = ?, SucursalAsignada = ?, ActualizadoPor = ?, FechaActualizacion = GETDATE()
+            WHEN NOT MATCHED THEN
+                INSERT (WindowsUsername, Rol, SucursalAsignada, ActualizadoPor, FechaActualizacion)
+                VALUES (source.WindowsUsername, ?, ?, ?, GETDATE());
+        """
+        cursor.execute(query, (user_clean, rol, suc_clean, editor, rol, suc_clean, editor))
+        conn.commit()
+    finally:
+        conn.close()
+    clear_query_cache()
+
+
+def delete_usuario_rol(username: str) -> None:
+    """
+    Elimina un usuario y su rol de la base de datos.
+    """
+    user_clean = username.lower().strip()
+    
+    if use_mock_data():
+        from services.local_store import connect as connect_sqlite
+        conn = connect_sqlite()
+        try:
+            conn.execute("DELETE FROM app_usuario_rol WHERE LOWER(WindowsUsername) = ?", (user_clean,))
+            conn.commit()
+        finally:
+            conn.close()
+        clear_query_cache()
+        return
+
+    # Modo SQL Server Real
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM dbo.WallyUsuarioRol WHERE LOWER(WindowsUsername) = ?", (user_clean,))
+        conn.commit()
+    finally:
+        conn.close()
+    clear_query_cache()
+
+
+def get_current_session_client_port() -> int | None:
+    """
+    Obtiene el puerto cliente WebSocket efímero de la sesión de Streamlit actual.
+    """
+    try:
+        from streamlit.runtime.scriptrunner import get_script_run_ctx
+        from streamlit.runtime import Runtime
+        
+        ctx = get_script_run_ctx()
+        if ctx is None:
+            return None
+        
+        rt = Runtime.instance()
+        session_info = rt._session_mgr.get_active_session_info(ctx.session_id)
+        if session_info is None or session_info.client is None:
+            return None
+            
+        client = session_info.client
+        request = getattr(client, "request", None)
+        if request is None:
+            return None
+            
+        # remote port
+        peer = request.connection.stream.socket.getpeername()
+        return peer[1]
+    except Exception:
+        return None
+
+
+def get_pid_from_client_port(client_port: int, server_port: int) -> int | None:
+    """
+    Busca el PID del proceso local (el navegador) que se conecta al puerto del servidor
+    desde el puerto efímero de origen. Usa netstat de Windows.
+    """
+    import subprocess
+    try:
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        
+        output = subprocess.check_output(
+            ["netstat", "-ano", "-p", "tcp"],
+            startupinfo=startupinfo,
+            text=True,
+            errors="ignore"
+        )
+        
+        for line in output.splitlines():
+            parts = line.strip().split()
+            if len(parts) >= 5 and parts[0] == "TCP":
+                local_addr = parts[1]
+                remote_addr = parts[2]
+                pid = parts[4]
+                
+                if ":" in local_addr and ":" in remote_addr:
+                    lport = int(local_addr.split(":")[-1])
+                    rport = int(remote_addr.split(":")[-1])
+                    
+                    if lport == server_port and rport == client_port:
+                        return int(pid)
+    except Exception as exc:
+        print(f"Error en get_pid_from_client_port: {exc}")
+    return None
+
+
+def get_username_from_pid(pid: int) -> str | None:
+    """
+    Extrae el nombre de usuario de Windows Server asociado al PID mediante tasklist.
+    Retorna el nombre del usuario en minúsculas y sin prefijos de dominio.
+    """
+    import subprocess
+    import csv
+    import io
+    try:
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        
+        output = subprocess.check_output(
+            ["tasklist", "/v", "/fi", f"pid eq {pid}", "/fo", "csv"],
+            startupinfo=startupinfo,
+            text=True,
+            encoding="utf-8",
+            errors="ignore"
+        )
+        
+        reader = csv.reader(io.StringIO(output.strip()))
+        rows = list(reader)
+        if len(rows) >= 2:
+            row = rows[1]
+            if len(row) >= 7:
+                username = row[6].strip()
+                if username and username != "N/D":
+                    if "\\" in username:
+                        return username.split("\\")[-1].lower().strip()
+                    return username.lower().strip()
+    except Exception as exc:
+        print(f"Error en get_username_from_pid: {exc}")
+    return None
+
+
+def detectar_usuario_sso_rdp() -> str | None:
+    """
+    Detecta automáticamente el nombre de usuario de Windows Server del navegador
+    que está visitando la aplicación en tiempo de ejecución.
+    """
+    import streamlit as st
+    st.session_state.sso_debug = {}
+    try:
+        from streamlit.runtime.scriptrunner import get_script_run_ctx
+        from streamlit.runtime import Runtime
+        
+        ctx = get_script_run_ctx()
+        if ctx is None:
+            st.session_state.sso_debug["error"] = "Context is None"
+            return None
+            
+        rt = Runtime.instance()
+        session_info = rt._session_mgr.get_active_session_info(ctx.session_id)
+        if session_info is None:
+            st.session_state.sso_debug["error"] = "session_info is None"
+            return None
+            
+        if session_info.client is None:
+            st.session_state.sso_debug["error"] = "session_info.client is None"
+            return None
+            
+        client = session_info.client
+        st.session_state.sso_debug["client_class"] = str(type(client))
+        
+        request = getattr(client, "request", None)
+        if request is None:
+            st.session_state.sso_debug["error"] = f"client.request is None. Client attributes: {str(dir(client))}"
+            return None
+            
+        connection = getattr(request, "connection", None)
+        if connection is None:
+            st.session_state.sso_debug["error"] = "request.connection is None"
+            return None
+            
+        st.session_state.sso_debug["connection_class"] = str(type(connection))
+        
+        context = getattr(connection, "context", None)
+        if context is None:
+            st.session_state.sso_debug["error"] = "connection.context is None"
+            return None
+            
+        address = getattr(context, "address", None)
+        if not address or not isinstance(address, (list, tuple)) or len(address) < 2:
+            st.session_state.sso_debug["error"] = f"context.address is invalid: {address}"
+            return None
+            
+        client_port = address[1]
+        
+        # Obtener puerto del servidor desde la cabecera Host
+        host_header = getattr(request, "host", "")
+        if ":" in host_header:
+            try:
+                server_port = int(host_header.split(":")[-1])
+            except ValueError:
+                server_port = 8504
+        else:
+            server_port = 8504
+            
+        st.session_state.sso_debug["client_port"] = client_port
+        st.session_state.sso_debug["server_port"] = server_port
+        
+        pid = get_pid_from_client_port(client_port, server_port)
+        st.session_state.sso_debug["pid"] = pid
+        
+        if pid is not None:
+            username = get_username_from_pid(pid)
+            st.session_state.sso_debug["username"] = username
+            return username
+        else:
+            st.session_state.sso_debug["error"] = "PID not found from ports (netstat did not match)"
+    except Exception as exc:
+        import traceback
+        st.session_state.sso_debug["error"] = f"Exception: {exc}"
+        st.session_state.sso_debug["traceback"] = traceback.format_exc()
+        print(f"Error en detectar_usuario_sso_rdp: {exc}")
+    return None
+
+
+def list_local_windows_users_details() -> list[dict]:
+    """
+    Lista todos los usuarios locales activos habilitados en Windows Server.
+    Retorna una lista de diccionarios con las llaves:
+    WindowsUsername, FullName, Description.
+    """
+    if use_mock_data():
+        # En modo mock, simular usuarios locales (incluyendo STUDIO01, STUDIO04, etc.)
+        # para que desarrollo tenga una paridad perfecta con producción.
+        return [
+            {"WindowsUsername": "administrator", "FullName": "Super Administrador", "Description": "Cuenta de administración de Wally"},
+            {"WindowsUsername": "encargado", "FullName": "OAKLAND CAJA1", "Description": "Encargado Oakland Mall"},
+            {"WindowsUsername": "propietario", "FullName": "Propietario", "Description": "Propietario de la Cadena"},
+            {"WindowsUsername": "sistemas", "FullName": "Jefe de Sistemas", "Description": "Soporte de TI"},
+            {"WindowsUsername": "studio01", "FullName": "ZACAPA", "Description": "Sucursal Zacapa"},
+            {"WindowsUsername": "studio04", "FullName": "OAKLAND CAJA1", "Description": "OAKLAND CAJA1"},
+            {"WindowsUsername": "studio05", "FullName": "OAKLAND CAJA2", "Description": "OAKLAND CAJA2"},
+            {"WindowsUsername": "studio07", "FullName": "PRADERA", "Description": "Sucursal Pradera"},
+            {"WindowsUsername": "studio08", "FullName": "JEFE ADMINISTRATIVA", "Description": "LOURDES HERNANDEZ"},
+            {"WindowsUsername": "studio30", "FullName": "STUDIO30", "Description": "NARANJO MALL"},
+            {"WindowsUsername": "studio33", "FullName": "JEFE DE ZONA", "Description": "JEFE DE ZONA"}
+        ]
+        
+    import subprocess
+    import json
+    try:
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        
+        output = subprocess.check_output(
+            ["powershell", "-Command", "Get-LocalUser | Select-Object Name, FullName, Description, Enabled | ConvertTo-Json"],
+            startupinfo=startupinfo,
+            text=True,
+            errors="ignore"
+        )
+        
+        if not output.strip():
+            return []
+            
+        data = json.loads(output)
+        if not isinstance(data, list):
+            data = [data]
+            
+        users = []
+        for item in data:
+            name = item.get("Name", "")
+            if not name:
+                continue
+            name_clean = name.strip().lower()
+            enabled = item.get("Enabled", False)
+            
+            # Filtrar cuentas especiales
+            if not enabled:
+                continue
+            if name_clean in ["defaultaccount", "guest", "wdagutilityaccount", "sshd", "codexsandboxoffline", "codexsandboxonline"]:
+                continue
+                
+            users.append({
+                "WindowsUsername": name_clean,
+                "FullName": item.get("FullName", "") or "",
+                "Description": item.get("Description", "") or ""
+            })
+            
+        return sorted(users, key=lambda x: x["WindowsUsername"])
+    except Exception as exc:
+        print(f"Error al obtener listado de usuarios de Windows Server: {exc}")
+        # Retornar lista básica por defecto
+        return [
+            {"WindowsUsername": "administrator", "FullName": "Super Administrador", "Description": "Admin local"},
+            {"WindowsUsername": "encargado", "FullName": "OAKLAND CAJA1", "Description": "Encargado de Oakland"},
+            {"WindowsUsername": "propietario", "FullName": "Propietario", "Description": "Propietario General"}
+        ]
