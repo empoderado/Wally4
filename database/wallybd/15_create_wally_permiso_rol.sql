@@ -88,3 +88,12 @@ BEGIN
     PRINT 'Permisos iniciales para "SuperAdministrador" sembrados.';
 END;
 GO
+
+-- Garantizar permiso de Tráfico Cámaras para roles autorizados
+IF NOT EXISTS (SELECT 1 FROM dbo.WallyPermisoRol WHERE Rol = 'Encargado Tienda' AND Pagina = N'Tráfico Cámaras')
+    INSERT INTO dbo.WallyPermisoRol (Rol, Pagina, ActualizadoPor) VALUES ('Encargado Tienda', N'Tráfico Cámaras', 'SYSTEM_BOOTSTRAP');
+IF NOT EXISTS (SELECT 1 FROM dbo.WallyPermisoRol WHERE Rol = 'Propietario' AND Pagina = N'Tráfico Cámaras')
+    INSERT INTO dbo.WallyPermisoRol (Rol, Pagina, ActualizadoPor) VALUES ('Propietario', N'Tráfico Cámaras', 'SYSTEM_BOOTSTRAP');
+IF NOT EXISTS (SELECT 1 FROM dbo.WallyPermisoRol WHERE Rol = 'SuperAdministrador' AND Pagina = N'Tráfico Cámaras')
+    INSERT INTO dbo.WallyPermisoRol (Rol, Pagina, ActualizadoPor) VALUES ('SuperAdministrador', N'Tráfico Cámaras', 'SYSTEM_BOOTSTRAP');
+GO

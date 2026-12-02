@@ -1492,14 +1492,24 @@ def render() -> None:
 
         ddp_base = all_data.copy() if "all_data" in locals() and not all_data.empty else pd.DataFrame()
         if not ddp_base.empty:
-            sku_conc = (
-                ddp_base.groupby(["Coleccion", "Sucursal", "ReferenciaSTF"], as_index=False)
-                .agg(
-                    UnidadesPedidas=("UnidadesPedidas", "sum"),
-                    UnidadesEmbarcadas=("UnidadesEmbarcadas", "sum"),
-                    UnidadesIngresadasDDP=("UnidadesIngresadas", "sum"),
+            ped_col = "UnidadesPedido" if "UnidadesPedido" in ddp_base.columns else ("CantidadPedida" if "CantidadPedida" in ddp_base.columns else None)
+            emb_col = "UnidadesEmbarcadas" if "UnidadesEmbarcadas" in ddp_base.columns else None
+            ing_col = "UnidadesIngresadas" if "UnidadesIngresadas" in ddp_base.columns else None
+            if ped_col and emb_col and ing_col:
+                sku_conc = (
+                    ddp_base.groupby(["Coleccion", "Sucursal", "ReferenciaSTF"], as_index=False)
+                    .agg(
+                        UnidadesPedidas=(ped_col, "sum"),
+                        UnidadesEmbarcadas=(emb_col, "sum"),
+                        UnidadesIngresadasDDP=(ing_col, "sum"),
+                    )
                 )
-            )
+            else:
+                sku_conc = pd.DataFrame()
+        else:
+            sku_conc = pd.DataFrame()
+
+        if not sku_conc.empty:
             total_skus = len(sku_conc)
             conciliados = int((sku_conc["UnidadesIngresadasDDP"] > 0).sum())
             pendientes = total_skus - conciliados
@@ -1513,7 +1523,6 @@ def render() -> None:
                 axis=1,
             )
         else:
-            sku_conc = pd.DataFrame()
             conciliados = pendientes = total_ddp_units = 0
             pct_conc = pct_pend = 0.0
 

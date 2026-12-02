@@ -833,6 +833,7 @@ def main() -> None:
         db_roles = db.load_role_pages()
         if db_roles:
             ROLE_PAGES.update(db_roles)
+        ROLE_PAGES.setdefault("SuperAdministrador", set()).update(PAGES.keys())
     except Exception:
         pass
     

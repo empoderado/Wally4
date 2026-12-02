@@ -64,9 +64,12 @@ def date_sidebar() -> tuple[date, date]:
     return start, end
 
 
-def optional_multiselect(label: str, options: list[str], format_func=None) -> list[str]:
+def optional_multiselect(label: str, options: list[str], format_func=None, key: str | None = None) -> list[str]:
     if not options:
         return []
+    kwargs = {"options": options, "default": []}
     if format_func is not None:
-        return st.sidebar.multiselect(label, options=options, default=[], format_func=format_func)
-    return st.sidebar.multiselect(label, options=options, default=[])
+        kwargs["format_func"] = format_func
+    if key is not None:
+        kwargs["key"] = key
+    return st.sidebar.multiselect(label, **kwargs)
