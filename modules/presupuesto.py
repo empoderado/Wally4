@@ -260,6 +260,23 @@ def _parse_excel_numbers(series: pd.Series) -> pd.Series:
     return pd.to_numeric(series.map(_parse_single_excel_number), errors="coerce")
 
 
+def _canonical_budget_branch(name: object) -> str:
+    cleaned = str(name or "").strip().upper()
+    if cleaned in {
+        "PARQUE LAS AMERICAS",
+        "PARQUE LAS AMÉRICAS",
+        "PARQUE LAS AMÃ‰RICAS",
+        "LAS AMÉRICAS",
+        "LAS AMÃ‰RICAS",
+        "AMERICAS",
+        "AMÉRICAS",
+    }:
+        return "LAS AMERICAS"
+    if cleaned in {"VIA MAJADAS", "VÍA MAJADAS", "VÃ A MAJADAS"}:
+        return "MAJADAS"
+    return cleaned
+
+
 def _validate_budget_frame(df: pd.DataFrame, required: list[str], numeric_cols: list[str], key_cols: list[str]) -> tuple[pd.DataFrame, pd.DataFrame]:
     data = _normalize_columns(df)
     errors: list[dict] = []
@@ -271,6 +288,8 @@ def _validate_budget_frame(df: pd.DataFrame, required: list[str], numeric_cols: 
     for col in required:
         if col not in numeric_cols and col != "fecha":
             data[col] = data[col].astype(str).str.strip()
+            if col in {"nombreSucursal", "sucursal"}:
+                data[col] = data[col].map(_canonical_budget_branch)
     data["fecha"] = _parse_excel_dates(data["fecha"])
     for col in numeric_cols:
         data[col] = _parse_excel_numbers(data[col])
@@ -349,6 +368,7 @@ def _validate_line_branch_budget_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, 
     data = data[LINE_BRANCH_REQUIRED].copy()
     for col in ["idLinea", "linea", "idSucursal", "sucursal"]:
         data[col] = data[col].astype(str).str.strip()
+    data["sucursal"] = data["sucursal"].map(_canonical_budget_branch)
     data["fecha"] = _parse_excel_dates(data["fecha"])
     for col in ["unidades", "ventaQ"]:
         data[col] = _parse_excel_numbers(data[col])
@@ -665,6 +685,7 @@ def _branch_matrix_dataframe(df: pd.DataFrame, start_date: date, end_date: date,
     data = df.copy()
     if data.empty:
         return pd.DataFrame()
+    data["nombre_sucursal"] = data["nombre_sucursal"].map(_canonical_budget_branch)
     data["fecha"] = pd.to_datetime(data["fecha"]).dt.date
     branches = _ordered_branches(data["nombre_sucursal"].dropna().unique().tolist())
     dates = [start_date + timedelta(days=i) for i in range((end_date - start_date).days + 1)]
@@ -717,6 +738,7 @@ def _branch_matrix_html(df: pd.DataFrame, start_date: date, end_date: date, valu
         return f"<div class='wally-budget-wrap'><div class='wally-budget-title'>{escape(title)}</div><p style='padding:12px'>No hay presupuesto cargado para el rango seleccionado.</p></div>"
 
     data = df.copy()
+    data["nombre_sucursal"] = data["nombre_sucursal"].map(_canonical_budget_branch)
     data["fecha"] = pd.to_datetime(data["fecha"]).dt.date
     branches = _ordered_branches(data["nombre_sucursal"].dropna().unique().tolist())
     dates = [start_date + timedelta(days=i) for i in range((end_date - start_date).days + 1)]
@@ -794,12 +816,15 @@ def _branch_matrix_html(df: pd.DataFrame, start_date: date, end_date: date, valu
 def _branch_compliance(budget: pd.DataFrame, start_date: date, end_date: date) -> pd.DataFrame:
     if budget.empty:
         return pd.DataFrame()
+    budget = budget.copy()
+    budget["nombre_sucursal"] = budget["nombre_sucursal"].map(_canonical_budget_branch)
     pto = budget.groupby("nombre_sucursal", as_index=False).agg(
         PptoUnid=("unidades", "sum"),
         PptoVenta=("valor_presupuesto", "sum"),
     )
     try:
         real = _real_sales_by_branch(start_date, end_date)
+        real["nombre_sucursal"] = real["nombre_sucursal"].map(_canonical_budget_branch)
         real["fecha"] = pd.to_datetime(real["fecha"]).dt.date
         real = real.groupby("nombre_sucursal", as_index=False).agg(
             VentaRealUnid=("unidades_reales", "sum"),
@@ -830,16 +855,20 @@ def _inventory_by_branch() -> pd.DataFrame:
 
 
 def _summary_by_branch(budget: pd.DataFrame, start_date: date, end_date: date) -> pd.DataFrame:
-    branches = _ordered_branches((budget["nombre_sucursal"].dropna().unique().tolist() if not budget.empty else []))
     pto = pd.DataFrame(columns=["Sucursal", "UnidadPto", "PptoQ"])
+    branches: list[str] = []
     if not budget.empty:
-        pto = budget.groupby("nombre_sucursal", as_index=False).agg(
+        b_copy = budget.copy()
+        b_copy["nombre_sucursal"] = b_copy["nombre_sucursal"].map(_canonical_budget_branch)
+        pto = b_copy.groupby("nombre_sucursal", as_index=False).agg(
             UnidadPto=("unidades", "sum"),
             PptoQ=("valor_presupuesto", "sum"),
         ).rename(columns={"nombre_sucursal": "Sucursal"})
         branches = _ordered_branches(branches + pto["Sucursal"].dropna().unique().tolist())
     try:
-        real = _real_sales_by_branch(start_date, end_date).groupby("nombre_sucursal", as_index=False).agg(
+        real_raw = _real_sales_by_branch(start_date, end_date)
+        real_raw["nombre_sucursal"] = real_raw["nombre_sucursal"].map(_canonical_budget_branch)
+        real = real_raw.groupby("nombre_sucursal", as_index=False).agg(
             UnidFact=("unidades_reales", "sum"),
             VentaQ=("venta_real", "sum"),
         ).rename(columns={"nombre_sucursal": "Sucursal"})
@@ -849,6 +878,9 @@ def _summary_by_branch(budget: pd.DataFrame, start_date: date, end_date: date) -
         real = pd.DataFrame(columns=["Sucursal", "UnidFact", "VentaQ"])
     try:
         inv = _inventory_by_branch()
+        if not inv.empty:
+            inv["Sucursal"] = inv["Sucursal"].map(_canonical_budget_branch)
+            inv = inv.groupby("Sucursal", as_index=False).agg(Existencia=("Existencia", "sum"))
         branches = _ordered_branches(branches + inv["Sucursal"].dropna().unique().tolist())
     except Exception as exc:
         st.warning(f"No se pudo consultar existencia por sucursal: {exc}")
