@@ -207,6 +207,59 @@ def _round_half_up_int(value) -> int | None:
         return None
 
 
+def _parse_single_excel_date(value):
+    if pd.isna(value):
+        return pd.NaT
+    if isinstance(value, pd.Timestamp):
+        return value.date()
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    text = str(value).strip()
+    if not text or text.lower() in {"nan", "nat", "none", "null"}:
+        return pd.NaT
+    # Detectar formato ISO (YYYY-MM-DD o YYYY/MM/DD) vs formato local (DD/MM/YYYY)
+    is_iso = len(text) >= 8 and text[:4].isdigit() and text[4:5] in {"-", "/"}
+    parsed = pd.to_datetime(text, errors="coerce", dayfirst=not is_iso)
+    if pd.isna(parsed):
+        return pd.NaT
+    return parsed.date()
+
+
+def _parse_excel_dates(series: pd.Series) -> pd.Series:
+    return series.map(_parse_single_excel_date)
+
+
+def _parse_single_excel_number(value):
+    if pd.isna(value):
+        return float("nan")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    text = str(value).strip().replace("Q", "").replace("q", "").replace("$", "").replace(" ", "")
+    if not text or text.lower() in {"nan", "none", "null"}:
+        return float("nan")
+    if "." in text and "," in text:
+        if text.rfind(",") > text.rfind("."):
+            text = text.replace(".", "").replace(",", ".")
+        else:
+            text = text.replace(",", "")
+    elif "," in text:
+        parts = text.split(",")
+        if len(parts) == 2 and len(parts[1]) in {1, 2}:
+            text = text.replace(",", ".")
+        else:
+            text = text.replace(",", "")
+    try:
+        return float(text)
+    except ValueError:
+        return float("nan")
+
+
+def _parse_excel_numbers(series: pd.Series) -> pd.Series:
+    return pd.to_numeric(series.map(_parse_single_excel_number), errors="coerce")
+
+
 def _validate_budget_frame(df: pd.DataFrame, required: list[str], numeric_cols: list[str], key_cols: list[str]) -> tuple[pd.DataFrame, pd.DataFrame]:
     data = _normalize_columns(df)
     errors: list[dict] = []
@@ -218,9 +271,9 @@ def _validate_budget_frame(df: pd.DataFrame, required: list[str], numeric_cols: 
     for col in required:
         if col not in numeric_cols and col != "fecha":
             data[col] = data[col].astype(str).str.strip()
-    data["fecha"] = pd.to_datetime(data["fecha"], errors="coerce").dt.date
+    data["fecha"] = _parse_excel_dates(data["fecha"])
     for col in numeric_cols:
-        data[col] = pd.to_numeric(data[col], errors="coerce")
+        data[col] = _parse_excel_numbers(data[col])
 
     valid_rows = []
     for idx, row in data.iterrows():
@@ -296,14 +349,9 @@ def _validate_line_branch_budget_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, 
     data = data[LINE_BRANCH_REQUIRED].copy()
     for col in ["idLinea", "linea", "idSucursal", "sucursal"]:
         data[col] = data[col].astype(str).str.strip()
-    data["fecha"] = pd.to_datetime(data["fecha"], errors="coerce", dayfirst=True).dt.date
+    data["fecha"] = _parse_excel_dates(data["fecha"])
     for col in ["unidades", "ventaQ"]:
-        if data[col].dtype == object:
-            text = data[col].astype(str).str.strip()
-            has_comma = text.str.contains(",", regex=False)
-            text = text.mask(has_comma, text.str.replace(".", "", regex=False).str.replace(",", ".", regex=False))
-            data[col] = text
-        data[col] = pd.to_numeric(data[col], errors="coerce")
+        data[col] = _parse_excel_numbers(data[col])
         data[col] = data[col].map(_round_half_up_int)
 
     valid_rows = []
@@ -336,13 +384,14 @@ def _validate_line_branch_budget_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, 
 def _log_import(tipo: str, filename: str, total: int, inserted: int, updated: int, errors: pd.DataFrame) -> None:
     conn = connect()
     try:
+        current_user = str(st.session_state.get("username", "") or "")
         cur = conn.execute(
             """
             INSERT INTO presupuesto_importacion_log
                 (tipo_importacion, nombre_archivo, total_filas, filas_insertadas, filas_actualizadas, filas_error, usuario, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (tipo, filename, total, inserted, updated, len(errors), "", datetime.now().isoformat(timespec="seconds")),
+            (tipo, filename, total, inserted, updated, len(errors), current_user, datetime.now().isoformat(timespec="seconds")),
         )
         import_id = cur.lastrowid
         for _, row in errors.iterrows():
@@ -992,9 +1041,21 @@ def _import_tab(kind: str) -> None:
 
     section_title(title)
     if kind == "modify_seller":
-        st.caption("Modifica o actualiza el presupuesto de los asesores/vendedores especificados en el archivo Excel. Los datos de los demas asesores no incluidos en el archivo se conservaran sin cambios.")
-    uploaded = st.file_uploader("Archivo Excel", type=["xlsx", "xls"], key=f"pto_upload_{kind}")
-    overwrite = st.checkbox("Sobrescribir registros existentes", value=True, key=f"pto_overwrite_{kind}")
+        st.caption("Modifica o actualiza el presupuesto de los asesores/vendedores especificados en el archivo Excel (sobrescribe automáticamente solo las filas incluidas). Los demás asesores se conservarán sin cambios.")
+
+    gen_key = f"pto_upload_gen_{kind}"
+    upload_gen = int(st.session_state.get(gen_key, 0))
+    uploaded = st.file_uploader("Archivo Excel", type=["xlsx", "xls"], key=f"pto_upload_{kind}_{upload_gen}")
+
+    if kind == "modify_seller":
+        overwrite = True
+    else:
+        overwrite = st.checkbox("Sobrescribir registros existentes", value=True, key=f"pto_overwrite_{kind}")
+
+    msg_key = f"pto_last_msg_{kind}"
+    if msg_key in st.session_state:
+        st.success(st.session_state.pop(msg_key))
+
     if not uploaded:
         if kind in {"seller", "modify_seller", "line_branch"}:
             st.caption("Columnas obligatorias en este orden: " + ", ".join(upload_required))
@@ -1004,7 +1065,11 @@ def _import_tab(kind: str) -> None:
         return
 
     try:
-        raw = pd.read_excel(uploaded)
+        xl = pd.ExcelFile(uploaded)
+        sheet_to_use = xl.sheet_names[0]
+        if len(xl.sheet_names) > 1:
+            sheet_to_use = st.selectbox("Seleccione la hoja de Excel a procesar", xl.sheet_names, index=0, key=f"pto_sheet_{kind}_{upload_gen}")
+        raw = xl.parse(sheet_to_use)
     except Exception as exc:
         st.error(f"No se pudo leer el archivo: {exc}")
         code_footer(*code)
@@ -1028,7 +1093,17 @@ def _import_tab(kind: str) -> None:
         st.dataframe(errors, use_container_width=True, hide_index=True)
 
     btn_label = "Confirmar modificacion de asesora(s)" if kind == "modify_seller" else "Confirmar carga"
-    if st.button(btn_label, key=f"pto_confirm_{kind}", disabled=valid.empty):
+    bcol1, bcol2 = st.columns([2, 1])
+    with bcol1:
+        confirm_clicked = st.button(btn_label, key=f"pto_confirm_{kind}", disabled=valid.empty, type="primary", use_container_width=True)
+    with bcol2:
+        cancel_clicked = st.button("❌ Cancelar", key=f"pto_cancel_{kind}", type="secondary", use_container_width=True)
+
+    if cancel_clicked:
+        st.session_state[gen_key] = upload_gen + 1
+        st.rerun()
+
+    if confirm_clicked:
         if kind == "branch":
             inserted, updated, write_errors = _upsert_branch_budget(valid, overwrite)
             tipo = "SUCURSAL"
@@ -1044,9 +1119,11 @@ def _import_tab(kind: str) -> None:
         all_errors = pd.concat([errors, write_errors], ignore_index=True) if not write_errors.empty else errors
         _log_import(tipo, uploaded.name, len(raw), inserted, updated, all_errors)
         if kind == "modify_seller":
-            st.success(f"Modificacion finalizada. Insertadas: {inserted}. Actualizadas: {updated}. Errores: {len(all_errors)}.")
+            st.session_state[msg_key] = f"Modificacion finalizada. Insertadas: {inserted}. Actualizadas: {updated}. Errores: {len(all_errors)}."
         else:
-            st.success(f"Carga finalizada. Insertadas: {inserted}. Actualizadas: {updated}. Errores: {len(all_errors)}.")
+            st.session_state[msg_key] = f"Carga finalizada. Insertadas: {inserted}. Actualizadas: {updated}. Errores: {len(all_errors)}."
+        st.session_state[gen_key] = upload_gen + 1
+        st.rerun()
     code_footer(*code)
 
 

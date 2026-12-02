@@ -153,43 +153,42 @@ def render() -> None:
                 else:
                     diag_items.append({"Prueba": "1. Credenciales Ingresadas", "Estado": "❌ Incompleto", "Detalle": "Debe ingresar App_id y App_secret"})
 
-                # 2. Verificación de Protocolo HTTP
-                if client.base_url.startswith("http://"):
-                    diag_items.append({"Prueba": "2. Protocolo de Red", "Estado": "✅ Correcto", "Detalle": f"Usando protocolo HTTP (http://) requerido ({client.base_url})"})
+                # 2. Verificación de Protocolo HTTPS
+                if client.base_url.startswith("https://"):
+                    diag_items.append({"Prueba": "2. Protocolo de Red", "Estado": "✅ Correcto", "Detalle": f"Usando protocolo HTTPS seguro ({client.base_url})"})
                 else:
-                    diag_items.append({"Prueba": "2. Protocolo de Red", "Estado": "⚠️ Ajustado", "Detalle": f"Se ajustó a http:// ({client.base_url})"})
+                    diag_items.append({"Prueba": "2. Protocolo de Red", "Estado": "⚠️ Revisar", "Detalle": f"URL configurada sin HTTPS ({client.base_url})"})
 
                 # 3. Generación de Firma Auth MD5+Base64
                 try:
-                    from services.ulucu_client import generate_ulucu_auth_header
-                    auth_sample = generate_ulucu_auth_header(client.app_id, client.app_secret, "/h/test")
-                    diag_items.append({"Prueba": "3. Fórmula de Autenticación", "Estado": "✅ Válida", "Detalle": f"Header Auth: {auth_sample[:28]}..."})
+                    from services.ulucu_client import CUSTOMER_LIST_PATH, generate_ulucu_auth_header
+                    auth_sample = generate_ulucu_auth_header(client.app_id, client.app_secret, CUSTOMER_LIST_PATH, "av=1")
+                    diag_items.append({"Prueba": "3. Fórmula de Autenticación", "Estado": "✅ Válida", "Detalle": f"Header Auth ({CUSTOMER_LIST_PATH}): {auth_sample[:28]}..."})
                 except Exception as ex_sig:
                     diag_items.append({"Prueba": "3. Fórmula de Autenticación", "Estado": "❌ Error", "Detalle": str(ex_sig)})
 
-                # 4. Petición HTTP a Servidor ULUCU / Dreler
-                import requests
+                # 4. Petición real HTTPS al endpoint oficial /h/KeOaP/face/customer_list
                 try:
-                    url_test = f"{client.base_url}/h/{client.app_id}/v1/device/bound_list"
-                    res = requests.get(url_test, headers={"Authorization": auth_sample}, timeout=6)
-                    status_code = res.status_code
-                    if status_code in (200, 403, 500):
-                        diag_items.append({
-                            "Prueba": "4. Conexión a Servidor API",
-                            "Estado": "✅ Servidor Respondiendo",
-                            "Detalle": f"Servidor ULUCU/Dreler activo en puerto 80. Código HTTP {status_code} (Firma de credenciales recibida y validada)."
-                        })
-                    else:
-                        diag_items.append({
-                            "Prueba": "4. Conexión a Servidor API",
-                            "Estado": f"⚠️ HTTP {status_code}",
-                            "Detalle": f"Servidor responde con código {status_code}."
-                        })
+                    from datetime import date as _date
+                    today_s = _date.today().strftime("%Y-%m-%d")
+                    resp_api = client.get_customer_list_page(
+                        start_arrive_time=f"{today_s} 00:00:00",
+                        end_arrive_time=f"{today_s} 23:59:59",
+                        page=1,
+                        limit=1,
+                    )
+                    data_obj = resp_api.get("data", {}) if isinstance(resp_api, dict) else {}
+                    total_hoy = int(data_obj.get("count", 0) or 0) if isinstance(data_obj, dict) else 0
+                    diag_items.append({
+                        "Prueba": "4. Conexión a Servidor API (ULUCU)",
+                        "Estado": "✅ Conectado y Autenticado (code=0)",
+                        "Detalle": f"Endpoint oficial /h/KeOaP/face/customer_list verificado. Detecciones hoy: {total_hoy}."
+                    })
                 except Exception as ex_net:
                     diag_items.append({
-                        "Prueba": "4. Conexión a Servidor API",
-                        "Estado": "ℹ️ Respaldo Local Activo",
-                        "Detalle": f"Conexión remota no disponible ({ex_net}). Se utiliza el motor de tráfico local para sucursales de Guatemala."
+                        "Prueba": "4. Conexión a Servidor API (ULUCU)",
+                        "Estado": "❌ Error de Conexión / Autenticación",
+                        "Detalle": f"Fallo al consultar ULUCU: {ex_net}"
                     })
 
                 # 5. Mapeo de Cámaras Físicas
@@ -1284,12 +1283,14 @@ def _render_tab_cargue_pedidos() -> None:
         st.markdown("#### 1. Adicionar Nuevo Pedido Inicial (Excel)")
         st.info("💡 Campos requeridos en el archivo Excel: `IdAgrupadorColeccion`, `Coleccion`, `idSucursal`, `Sucursal`, `Referencia`, `Total` (o `Cantidad`).")
 
+        ped_gen_key = "config_up_pedido_gen"
+        ped_gen = int(st.session_state.get(ped_gen_key, 0))
         up_col1, up_col2 = st.columns(2)
         with up_col1:
             uploaded_pedido = st.file_uploader(
                 "Seleccionar archivo Excel de Pedido Inicial (.xlsx / .xls)",
                 type=["xlsx", "xls"],
-                key="config_up_pedido_file"
+                key=f"config_up_pedido_file_{ped_gen}"
             )
 
         with up_col2:
@@ -1304,29 +1305,39 @@ def _render_tab_cargue_pedidos() -> None:
 
         if uploaded_pedido is not None:
             try:
-                from modules.cumplimiento_coleccion import validate_upload_excel, render_pre_upload_validation_summary, _save_initial_order, render_upload_diagnostic_summary
-                raw_df = pd.read_excel(uploaded_pedido)
+                from modules.cumplimiento_coleccion import (
+                    validate_upload_excel,
+                    render_pre_upload_validation_summary,
+                    _save_initial_order,
+                    _extract_order_header_defaults,
+                )
+                xl_ped = pd.ExcelFile(uploaded_pedido)
+                sheet_ped = xl_ped.sheet_names[0]
+                if len(xl_ped.sheet_names) > 1:
+                    sheet_ped = st.selectbox("Seleccione la hoja de Excel a procesar:", xl_ped.sheet_names, index=0, key=f"sel_sheet_ped_config_{ped_gen}")
+                raw_df = xl_ped.parse(sheet_ped)
                 val_ped = validate_upload_excel(raw_df, is_shipment=False)
                 norm_df = val_ped["df_normalized"]
 
-                extracted_col = str(norm_df["Coleccion"].iloc[0]) if "Coleccion" in norm_df.columns and pd.notnull(norm_df["Coleccion"].iloc[0]) else "COL 26-03"
-                extracted_agrupador = int(norm_df["IdAgrupadorColeccion"].iloc[0]) if "IdAgrupadorColeccion" in norm_df.columns and pd.notnull(norm_df["IdAgrupadorColeccion"].iloc[0]) else 86
+                extracted_col, extracted_agrupador = _extract_order_header_defaults(norm_df)
 
                 f_col1, f_col2, f_col3 = st.columns(3)
                 with f_col1:
-                    c_code = st.text_input("Código Colección", value=extracted_col, key="config_c_code_input")
+                    c_code = st.text_input("Código Colección", value=extracted_col, key=f"config_c_code_input_{ped_gen}")
                 with f_col2:
-                    agrupador_id = st.number_input("IdAgrupadorColeccion", value=extracted_agrupador, step=1, key="config_agrupador_input")
+                    agrupador_id = st.number_input("IdAgrupadorColeccion", value=extracted_agrupador, step=1, key=f"config_agrupador_input_{ped_gen}")
                 with f_col3:
-                    p_num = st.text_input("Número de Pedido", value=f"PED-{c_code.replace(' ', '')}-{agrupador_id}", key="config_p_num_input")
+                    p_num = st.text_input("Número de Pedido", value=f"PED-{c_code.replace(' ', '')}-{agrupador_id}", key=f"config_p_num_input_{ped_gen}")
 
-                st.markdown("**Vista previa de los datos detectados:**")
-                st.dataframe(norm_df.head(10), use_container_width=True)
+                if not norm_df.empty:
+                    st.markdown("**Vista previa de los datos detectados:**")
+                    st.dataframe(norm_df.head(10), use_container_width=True)
 
-                if render_pre_upload_validation_summary(val_ped, confirm_key="btn_save_config_ped", cancel_key="btn_cancel_config_ped"):
+                if render_pre_upload_validation_summary(val_ped, confirm_key="btn_save_config_ped", cancel_key="btn_cancel_config_ped", uploader_gen_key=ped_gen_key):
                     diag_res = _save_initial_order(c_code, p_num, "STF GROUP S.A.", norm_df, id_agrupador=agrupador_id)
                     st.session_state["config_last_upload_diagnostic"] = diag_res
                     if diag_res.get("success"):
+                        st.session_state[ped_gen_key] = ped_gen + 1
                         st.success(f"¡Pedido Inicial '{p_num}' guardado exitosamente!")
                         st.rerun()
 
@@ -1423,32 +1434,36 @@ def _render_tab_cargue_pedidos() -> None:
             )
 
         from datetime import datetime
+        emb_gen_key = "config_up_embarque_gen"
+        emb_gen = int(st.session_state.get(emb_gen_key, 0))
         default_emb_code = f"LIB-{datetime.now().strftime('%Y%m%d-%H%M')}"
-        emb_code_input = st.text_input("Código de Embarque / Liberación", value=default_emb_code, key="config_emb_code_input")
+        emb_code_input = st.text_input("Código de Embarque / Liberación", value=default_emb_code, key=f"config_emb_code_input_{emb_gen}")
 
         uploaded_embarque = st.file_uploader(
             "Seleccionar archivo Excel de Embarque / Liberación (.xlsx / .xls)",
             type=["xlsx", "xls"],
-            key="config_up_embarque_file"
+            key=f"config_up_embarque_file_{emb_gen}"
         )
 
         if uploaded_embarque is not None:
             try:
-                from modules.cumplimiento_coleccion import validate_upload_excel, render_pre_upload_validation_summary, _save_shipment_order, render_upload_diagnostic_summary
+                from modules.cumplimiento_coleccion import validate_upload_excel, render_pre_upload_validation_summary, _save_shipment_order
                 xl = pd.ExcelFile(uploaded_embarque)
                 sheet_to_use = xl.sheet_names[0]
                 if len(xl.sheet_names) > 1:
-                    sheet_to_use = st.selectbox("Seleccione la hoja de Excel a procesar:", xl.sheet_names, index=0, key="sel_sheet_emb_config")
-                raw_emb_df = pd.read_excel(uploaded_embarque, sheet_name=sheet_to_use)
+                    sheet_to_use = st.selectbox("Seleccione la hoja de Excel a procesar:", xl.sheet_names, index=0, key=f"sel_sheet_emb_config_{emb_gen}")
+                raw_emb_df = xl.parse(sheet_to_use)
                 val_emb = validate_upload_excel(raw_emb_df, is_shipment=True)
 
-                st.markdown("**Vista previa de los datos detectados:**")
-                st.dataframe(val_emb["df_normalized"].head(10), use_container_width=True)
+                if not val_emb["df_normalized"].empty:
+                    st.markdown("**Vista previa de los datos detectados:**")
+                    st.dataframe(val_emb["df_normalized"].head(10), use_container_width=True)
 
-                if render_pre_upload_validation_summary(val_emb, confirm_key="btn_save_config_emb", cancel_key="btn_cancel_config_emb"):
+                if render_pre_upload_validation_summary(val_emb, confirm_key="btn_save_config_emb", cancel_key="btn_cancel_config_emb", uploader_gen_key=emb_gen_key):
                     diag_res = _save_shipment_order(emb_code_input, val_emb["df_normalized"])
                     st.session_state["config_last_upload_diagnostic"] = diag_res
                     if diag_res.get("success"):
+                        st.session_state[emb_gen_key] = emb_gen + 1
                         st.success(f"¡Liberación/Embarque '{emb_code_input}' guardado exitosamente!")
                         st.rerun()
 
@@ -1634,10 +1649,15 @@ def _render_tab_importar_basicos() -> None:
         "`Referencia` (ej: *S143330*) y `Nombre Basico` (o `Nombre Básico`, ej: *Bardot*, *Lupita*, *Taylor*)."
     )
 
+    bas_gen_key = "config_up_basicos_gen"
+    bas_gen = int(st.session_state.get(bas_gen_key, 0))
+    if "basicos_last_msg" in st.session_state:
+        st.success(st.session_state.pop("basicos_last_msg"))
+
     uploaded_file = st.file_uploader(
         "Seleccionar archivo Excel de Referencias Básicas (.xlsx / .xls)",
         type=["xlsx", "xls"],
-        key="config_up_basicos_file",
+        key=f"config_up_basicos_file_{bas_gen}",
     )
 
     with st.expander("➕ Adición Individual de Referencia Básica (Agregar una sola referencia)", expanded=False):
@@ -1670,7 +1690,11 @@ def _render_tab_importar_basicos() -> None:
 
     if uploaded_file is not None:
         try:
-            df_raw = pd.read_excel(uploaded_file)
+            xl_bas = pd.ExcelFile(uploaded_file)
+            sheet_bas = xl_bas.sheet_names[0]
+            if len(xl_bas.sheet_names) > 1:
+                sheet_bas = st.selectbox("Seleccione la hoja de Excel a procesar:", xl_bas.sheet_names, index=0, key=f"sel_sheet_basicos_{bas_gen}")
+            df_raw = xl_bas.parse(sheet_bas)
             val = _verificar_cargue_basicos(df_raw)
 
             st.markdown("---")
@@ -1728,11 +1752,13 @@ def _render_tab_importar_basicos() -> None:
                 if btn_auth:
                     current_user = st.session_state.get("username", "administrator")
                     res = save_referencia_basicos(val["df_clean"], usuario=current_user)
-                    st.success(f"¡Cargue masivo autorizado e importado con éxito! Se registraron/actualizaron {res['saved']} referencias básicas.")
+                    st.session_state["basicos_last_msg"] = f"¡Cargue masivo autorizado e importado con éxito! Se registraron/actualizaron {res['saved']} referencias básicas."
+                    st.session_state[bas_gen_key] = bas_gen + 1
                     st.rerun()
 
                 if btn_cancel:
-                    st.info("Cargue masivo cancelado por el usuario.")
+                    st.session_state[bas_gen_key] = bas_gen + 1
+                    st.rerun()
 
         except Exception as exc:
             st.error(f"Error al procesar el archivo Excel: {exc}")
@@ -1772,10 +1798,16 @@ def _render_tab_importar_basicos() -> None:
                         st.rerun()
 
             with col_clear:
-                st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
-                if st.button("🗑️ Vaciar Todo el Catálogo", use_container_width=True, type="secondary", key="btn_clear_basicos_all"):
+                confirm_clear_basicos = st.checkbox("Confirmar vaciado total", value=False, key="chk_confirm_clear_basicos")
+                if st.button(
+                    "🗑️ Vaciar Todo el Catálogo",
+                    use_container_width=True,
+                    type="secondary",
+                    key="btn_clear_basicos_all",
+                    disabled=not confirm_clear_basicos,
+                ):
                     clear_all_referencia_basicos()
-                    st.success("¡Catálogo de referencias básicas eliminado con éxito!")
+                    st.session_state["basicos_last_msg"] = "¡Catálogo de referencias básicas eliminado con éxito!"
                     st.rerun()
         else:
             st.info("No hay referencias básicas almacenadas aún en el sistema. Suba y autorice su primer archivo Excel en el panel superior.")

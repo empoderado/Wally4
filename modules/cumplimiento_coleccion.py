@@ -635,7 +635,34 @@ def _load_data_from_db(anio: int | None = None, coleccion: str | None = None) ->
     return df
 
 
-def render_pre_upload_validation_summary(val_data: dict, confirm_key: str, cancel_key: str) -> bool:
+def _extract_order_header_defaults(norm_df: pd.DataFrame) -> tuple[str, int]:
+    """Extrae de forma segura Coleccion e IdAgrupadorColeccion sin fallar si norm_df esta vacio o no numerico."""
+    extracted_col = "COL 26-03"
+    extracted_agrupador = 86
+    if norm_df is None or norm_df.empty:
+        return extracted_col, extracted_agrupador
+    if "Coleccion" in norm_df.columns:
+        non_null_col = norm_df["Coleccion"].dropna()
+        non_null_col = non_null_col[non_null_col.astype(str).str.strip().ne("")]
+        if not non_null_col.empty:
+            extracted_col = str(non_null_col.iloc[0]).strip()
+    if "IdAgrupadorColeccion" in norm_df.columns:
+        non_null_agr = norm_df["IdAgrupadorColeccion"].dropna()
+        for val in non_null_agr:
+            try:
+                extracted_agrupador = int(float(str(val).strip()))
+                break
+            except (ValueError, TypeError):
+                continue
+    return extracted_col, extracted_agrupador
+
+
+def render_pre_upload_validation_summary(
+    val_data: dict,
+    confirm_key: str,
+    cancel_key: str,
+    uploader_gen_key: str | None = None,
+) -> bool:
     """
     Renderiza una vista previa interactiva con totales y anomalías detectadas ANTES del guardado definitivo.
     Devuelve True si el usuario hace clic en Confirmar.
@@ -672,9 +699,13 @@ def render_pre_upload_validation_summary(val_data: dict, confirm_key: str, cance
     with st.expander("📌 Ver Tiendas / Sucursales Oficiales Impactadas", expanded=not bool(anomalias)):
         st.markdown(f"**Tiendas reconocidas:** {', '.join(val_data.get('lista_sucursales', [])) or 'Ninguna'}")
 
+    has_valid_rows = int(val_data.get("total_filas_validas", 0) or 0) > 0
     btn_col1, btn_col2 = st.columns([2, 1])
     with btn_col1:
-        if val_data.get("anomalias_count", 0) > 0:
+        if not has_valid_rows:
+            st.error("❌ No hay filas válidas para guardar. Corrija la estructura del Excel.")
+            confirm_click = st.button("💾 Confirmar y Guardar Cargue Definitivo", type="secondary", key=confirm_key, use_container_width=True, disabled=True)
+        elif val_data.get("anomalias_count", 0) > 0:
             st.warning("⚠️ **Atención:** El archivo contiene anomalías o tiendas no reconocidas. Corrija su Excel antes de guardar.")
             confirm_click = st.button("⚠️ Confirmar y Guardar con Advertencias", type="secondary", key=confirm_key, use_container_width=True)
         else:
@@ -686,6 +717,8 @@ def render_pre_upload_validation_summary(val_data: dict, confirm_key: str, cance
     if cancel_click:
         st.session_state.pop("pre_upload_val_pedido", None)
         st.session_state.pop("pre_upload_val_embarque", None)
+        if uploader_gen_key:
+            st.session_state[uploader_gen_key] = int(st.session_state.get(uploader_gen_key, 0)) + 1
         st.rerun()
 
     return confirm_click
@@ -1373,30 +1406,36 @@ def render() -> None:
         
         with col_a:
             st.markdown("#### 1. Cargar Pedido de Colección (Excel)")
-            
-            uploaded_pedido = st.file_uploader("Seleccionar Excel de Pedido de Colección (.xlsx / .xls)", type=["xlsx", "xls"], key="up_pedido")
+            ped_gen_key = "up_pedido_tab2_gen"
+            ped_gen = int(st.session_state.get(ped_gen_key, 0))
+            uploaded_pedido = st.file_uploader("Seleccionar Excel de Pedido de Colección (.xlsx / .xls)", type=["xlsx", "xls"], key=f"up_pedido_{ped_gen}")
             
             if uploaded_pedido is not None:
                 try:
-                    raw_df = pd.read_excel(uploaded_pedido)
+                    xl_ped = pd.ExcelFile(uploaded_pedido)
+                    sheet_ped = xl_ped.sheet_names[0]
+                    if len(xl_ped.sheet_names) > 1:
+                        sheet_ped = st.selectbox("Hoja de Excel (Pedido)", xl_ped.sheet_names, index=0, key=f"sel_sheet_ped_tab2_{ped_gen}")
+                    raw_df = xl_ped.parse(sheet_ped)
                     val_ped = validate_upload_excel(raw_df, is_shipment=False)
                     norm_df = val_ped["df_normalized"]
 
-                    extracted_col = str(norm_df["Coleccion"].iloc[0]) if "Coleccion" in norm_df.columns and pd.notnull(norm_df["Coleccion"].iloc[0]) else "COL 26-03"
-                    extracted_agrupador = int(norm_df["IdAgrupadorColeccion"].iloc[0]) if "IdAgrupadorColeccion" in norm_df.columns and pd.notnull(norm_df["IdAgrupadorColeccion"].iloc[0]) else 86
+                    extracted_col, extracted_agrupador = _extract_order_header_defaults(norm_df)
                     
-                    c_code = st.text_input("Colección Detectada", value=extracted_col, key="c_code_input_file")
-                    agrupador_id = st.number_input("IdAgrupadorColeccion", value=extracted_agrupador, step=1, key="agrupador_id_input")
-                    p_num = st.text_input("Número de Pedido", value=f"PED-{c_code.replace(' ', '')}-{agrupador_id}", key="p_num_input_file")
-                    prov = st.selectbox("Proveedor", ["STF GROUP S.A.", "OTRO PROVEEDOR"], key="prov_select")
+                    c_code = st.text_input("Colección Detectada", value=extracted_col, key=f"c_code_input_file_{ped_gen}")
+                    agrupador_id = st.number_input("IdAgrupadorColeccion", value=extracted_agrupador, step=1, key=f"agrupador_id_input_{ped_gen}")
+                    p_num = st.text_input("Número de Pedido", value=f"PED-{c_code.replace(' ', '')}-{agrupador_id}", key=f"p_num_input_file_{ped_gen}")
+                    prov = st.selectbox("Proveedor", ["STF GROUP S.A.", "OTRO PROVEEDOR"], key=f"prov_select_{ped_gen}")
                     
-                    st.markdown("**Vista previa de los datos detectados:**")
-                    st.dataframe(norm_df.head(10), use_container_width=True)
+                    if not norm_df.empty:
+                        st.markdown("**Vista previa de los datos detectados:**")
+                        st.dataframe(norm_df.head(10), use_container_width=True)
 
-                    if render_pre_upload_validation_summary(val_ped, confirm_key="btn_confirm_ped_tab2", cancel_key="btn_cancel_ped_tab2"):
+                    if render_pre_upload_validation_summary(val_ped, confirm_key="btn_confirm_ped_tab2", cancel_key="btn_cancel_ped_tab2", uploader_gen_key=ped_gen_key):
                         diag_res = _save_initial_order(c_code, p_num, prov, norm_df, id_agrupador=agrupador_id)
                         st.session_state["last_upload_diagnostic"] = diag_res
                         if diag_res.get("success"):
+                            st.session_state[ped_gen_key] = ped_gen + 1
                             st.success(f"¡Pedido Inicial {p_num} guardado exitosamente!")
                             st.rerun()
 
@@ -1409,21 +1448,29 @@ def render() -> None:
             st.markdown("#### 2. Cargar Liberación / Embarque (Excel Multi-Colección & Tienda)")
             st.info("💡 Un archivo de embarque puede contener mercancía de múltiples colecciones y tiendas. Campos requeridos: `Referencia`, `Sucursal`, `Total` (o `Cantidad`).")
 
-            emb_code = st.text_input("Código de Embarque / Liberación", value=f"EMB-{datetime.now().strftime('%Y%m%d-%H%M')}", key="emb_code_input_tab2")
-            uploaded_embarque = st.file_uploader("Seleccionar Excel de Embarque / Liberación (.xlsx / .xls)", type=["xlsx", "xls"], key="up_embarque_tab2")
+            emb_gen_key = "up_embarque_tab2_gen"
+            emb_gen = int(st.session_state.get(emb_gen_key, 0))
+            emb_code = st.text_input("Código de Embarque / Liberación", value=f"EMB-{datetime.now().strftime('%Y%m%d-%H%M')}", key=f"emb_code_input_tab2_{emb_gen}")
+            uploaded_embarque = st.file_uploader("Seleccionar Excel de Embarque / Liberación (.xlsx / .xls)", type=["xlsx", "xls"], key=f"up_embarque_tab2_{emb_gen}")
             
             if uploaded_embarque is not None:
                 try:
-                    df_emb_raw = pd.read_excel(uploaded_embarque)
+                    xl_emb = pd.ExcelFile(uploaded_embarque)
+                    sheet_emb = xl_emb.sheet_names[0]
+                    if len(xl_emb.sheet_names) > 1:
+                        sheet_emb = st.selectbox("Hoja de Excel (Embarque)", xl_emb.sheet_names, index=0, key=f"sel_sheet_emb_tab2_{emb_gen}")
+                    df_emb_raw = xl_emb.parse(sheet_emb)
                     val_emb = validate_upload_excel(df_emb_raw, is_shipment=True)
 
-                    st.markdown("**Vista previa de los datos detectados:**")
-                    st.dataframe(val_emb["df_normalized"].head(10), use_container_width=True)
+                    if not val_emb["df_normalized"].empty:
+                        st.markdown("**Vista previa de los datos detectados:**")
+                        st.dataframe(val_emb["df_normalized"].head(10), use_container_width=True)
 
-                    if render_pre_upload_validation_summary(val_emb, confirm_key="btn_confirm_emb_tab2", cancel_key="btn_cancel_emb_tab2"):
+                    if render_pre_upload_validation_summary(val_emb, confirm_key="btn_confirm_emb_tab2", cancel_key="btn_cancel_emb_tab2", uploader_gen_key=emb_gen_key):
                         diag_res = _save_shipment_order(emb_code, val_emb["df_normalized"])
                         st.session_state["last_upload_diagnostic"] = diag_res
                         if diag_res.get("success"):
+                            st.session_state[emb_gen_key] = emb_gen + 1
                             st.success(f"¡Embarque/Liberación '{emb_code}' procesado exitosamente!")
                             st.rerun()
 
@@ -1437,33 +1484,67 @@ def render() -> None:
             render_upload_diagnostic_summary(st.session_state["last_upload_diagnostic"])
 
     # ---------------------------------------------------------
-    # TAB 3: CONCILIACIÓN DDP & HOMOLOGACIÓN
+    # TAB 3: CONCILIACIÓN DDP & HOMOLOGACIÓN (DATOS REALES)
     # ---------------------------------------------------------
     with tab3:
         section_title("Motor de Conciliación DDP & Homologación de SKU")
-        
-        st.markdown("El motor de conciliación compara automáticamente las unidades de liberaciones en tránsito contra las entradas reales DDP registradas en `WallyBD`.")
-        
+        st.markdown("El motor de conciliación compara automáticamente las unidades de pedidos y liberaciones contra las entradas reales DDP registradas en `WallyBD` (`dbo.VwEntradasInventario`).")
+
+        ddp_base = all_data.copy() if "all_data" in locals() and not all_data.empty else pd.DataFrame()
+        if not ddp_base.empty:
+            sku_conc = (
+                ddp_base.groupby(["Coleccion", "Sucursal", "ReferenciaSTF"], as_index=False)
+                .agg(
+                    UnidadesPedidas=("UnidadesPedidas", "sum"),
+                    UnidadesEmbarcadas=("UnidadesEmbarcadas", "sum"),
+                    UnidadesIngresadasDDP=("UnidadesIngresadas", "sum"),
+                )
+            )
+            total_skus = len(sku_conc)
+            conciliados = int((sku_conc["UnidadesIngresadasDDP"] > 0).sum())
+            pendientes = total_skus - conciliados
+            total_ddp_units = int(sku_conc["UnidadesIngresadasDDP"].sum())
+            pct_conc = (conciliados / total_skus * 100.0) if total_skus else 0.0
+            pct_pend = (pendientes / total_skus * 100.0) if total_skus else 0.0
+            sku_conc["Estado"] = sku_conc.apply(
+                lambda r: "🟢 CONCILIADO DDP"
+                if r["UnidadesIngresadasDDP"] >= r["UnidadesPedidas"] and r["UnidadesPedidas"] > 0
+                else ("🟡 PARCIAL DDP" if r["UnidadesIngresadasDDP"] > 0 else "⚪ SIN ENTRADA DDP"),
+                axis=1,
+            )
+        else:
+            sku_conc = pd.DataFrame()
+            conciliados = pendientes = total_ddp_units = 0
+            pct_conc = pct_pend = 0.0
+
         conc_cols = st.columns(3)
         with conc_cols[0]:
-            metric_card("SKU Homologados", "148 SKU (92.5%)")
+            metric_card("SKUs con Entrada DDP", f"{number(conciliados)} ({pct_conc:.1f}%)")
         with conc_cols[1]:
-            metric_card("Requiere Revisión", "12 SKU (7.5%)")
+            metric_card("SKUs Pendientes DDP", f"{number(pendientes)} ({pct_pend:.1f}%)")
         with conc_cols[2]:
-            metric_card("Entradas Conciliadas", "37,000 Unid.")
+            metric_card("Unidades Ingresadas DDP", f"{number(total_ddp_units)} Unid.")
+
+        if "last_ddp_reconcile_msg" in st.session_state:
+            st.success(st.session_state.pop("last_ddp_reconcile_msg"))
 
         st.markdown("<br>", unsafe_allow_html=True)
-        if st.button("⚡ Ejecutar Conciliación Automática DDP", type="primary"):
-            st.success("Conciliación ejecutada: 1,450 unidades DDP emparejadas con embarques activos.")
+        if st.button("⚡ Ejecutar Conciliación Automática DDP", type="primary", key="btn_exec_ddp_reconcile"):
+            db.clear_query_cache()
+            st.session_state["last_ddp_reconcile_msg"] = (
+                f"Conciliación DDP actualizada contra WallyBD: {number(conciliados)} referencias con entrada "
+                f"({number(total_ddp_units)} unidades DDP conciliadas)."
+            )
+            st.rerun()
 
-        section_title("Catálogo de Homologación SKU (Wally ↔ SmartBit)")
-        df_homo = pd.DataFrame([
-            {"SKU Wally": "WAL-S0134A-UNICO-UNICA", "Referencia STF": "S0134A", "Color": "UNICO", "Talla": "UNICA", "idArticulo SmartBit": "ART-99014", "Estado": "🟢 HOMOLOGADO AUTOMATICO"},
-            {"SKU Wally": "WAL-S0135A-UNICO-UNICA", "Referencia STF": "S0135A", "Color": "UNICO", "Talla": "UNICA", "idArticulo SmartBit": "ART-88123", "Estado": "🟢 HOMOLOGADO AUTOMATICO"},
-            {"SKU Wally": "WAL-S0174B-UNICO-UNICA", "Referencia STF": "S0174B", "Color": "UNICO", "Talla": "UNICA", "idArticulo SmartBit": "ART-77192", "Estado": "🟢 HOMOLOGADO AUTOMATICO"},
-            {"SKU Wally": "WAL-S0175B-UNICO-UNICA", "Referencia STF": "S0175B", "Color": "UNICO", "Talla": "UNICA", "idArticulo SmartBit": "PENDIENTE", "Estado": "🟡 REQUIERE REVISION"},
-        ])
-        display_table(df_homo, height=280)
+        section_title("Detalle de Conciliación por Referencia y Sucursal (Wally ↔ WallyBD DDP)")
+        if not sku_conc.empty:
+            display_table(
+                sku_conc.sort_values(by=["UnidadesIngresadasDDP", "UnidadesPedidas"], ascending=[False, False]),
+                height=340,
+            )
+        else:
+            st.info("No hay pedidos cargados para el filtro seleccionado.")
 
     # ---------------------------------------------------------
     # TAB 4: DRILL-DOWN SKU & SUCURSAL

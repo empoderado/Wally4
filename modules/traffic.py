@@ -6,6 +6,7 @@ import pandas as pd
 from services.ulucu_client import ULUCUClient
 from services.traffic_service import (
     sync_traffic_data,
+    log_sync_execution,
     get_camera_mappings,
     save_camera_mapping,
     delete_camera_mapping,
@@ -69,6 +70,13 @@ def render() -> None:
         section_title("Bitácora de Sincronización Automática (Cada 5 Minutos)")
         st.caption("Historial de ejecuciones guardadas permanentemente en SQLite local (`ulucu_sync_log`).")
 
+        if "traffic_manual_sync_feedback" in st.session_state:
+            fb_ok, fb_msg = st.session_state.pop("traffic_manual_sync_feedback")
+            if fb_ok:
+                st.success(fb_msg)
+            else:
+                st.error(fb_msg)
+
         col_h1, col_h2 = st.columns([3, 1])
         with col_h2:
             if st.button("🔄 Ejecutar Sincronización Manual Ahora", use_container_width=True):
@@ -76,10 +84,18 @@ def render() -> None:
                 today_str = date.today().strftime("%Y-%m-%d")
                 yesterday_str = (date.today() - timedelta(days=1)).strftime("%Y-%m-%d")
                 res = sync_traffic_data(yesterday_str, today_str)
-                if res["success"]:
-                    st.success(res["message"])
-                else:
-                    st.error(res["message"])
+                log_sync_execution(
+                    tipo_sync="MANUAL_UI",
+                    fecha_inicio=yesterday_str,
+                    fecha_fin=today_str,
+                    registros_procesados=int(res.get("total_records", 0) or 0),
+                    estado="EXITOSO" if res.get("success") else "ERROR",
+                    detalle_error=str(res.get("message", "")),
+                )
+                st.session_state["traffic_manual_sync_feedback"] = (
+                    bool(res.get("success")),
+                    str(res.get("message", "Sincronización finalizada.")),
+                )
                 st.rerun()
 
         df_hist = get_sync_history(limit=50)
