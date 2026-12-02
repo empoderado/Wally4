@@ -61,18 +61,40 @@ def _masked_parameter_table():
 def render() -> None:
     page_title("Configuracion", "Centro unico de parametros de Wally")
 
-    tab_general, tab_sql, tab_ia, tab_telegram, tab_crm, tab_sucursales, tab_presupuesto, tab_traslados, tab_rotacion, tab_score_360, tab_local, tab_colaboradores, tab_roles, tab_cargue_pedidos, tab_importar_basicos = st.tabs(
-        ["General", "Conexion SQL", "Mar-IA", "Telegram", "CRM", "Sucursales", "Presupuesto", "Traslados", "Rotación Derivada", "Ponderación Score 360°", "Datos locales", "Colaboradores", "Roles y Usuarios", "Cargue de Pedidos & Liberaciones", "Importar Básicos"]
+    config_sections = [
+        "General",
+        "Conexion SQL",
+        "Mar-IA",
+        "Telegram",
+        "CRM",
+        "Sucursales",
+        "Presupuesto",
+        "Traslados",
+        "Rotación Derivada",
+        "Ponderación Score 360°",
+        "Datos locales",
+        "Colaboradores",
+        "Roles y Usuarios",
+        "Cargue de Pedidos & Liberaciones",
+        "Importar Básicos",
+    ]
+    active_section = st.radio(
+        "Sección de Configuración",
+        config_sections,
+        horizontal=True,
+        key="config_active_section",
+        label_visibility="collapsed",
     )
+    st.markdown("<hr style='margin: 6px 0 14px 0; border:none; border-top:1px solid #e2e8f0;'>", unsafe_allow_html=True)
 
-    with tab_general:
+    if active_section == "General":
         section_title("Identidad")
         st.write(f"Nombre de la app: **{env_value('APP_NAME', 'WallyAgent')}**")
         st.write("Agente IA: **Mar-IA**")
         st.write(f"Ruta de instalacion esperada: `{APP_DIR}`")
         st.write("Ruta oficial V4: `C:\\Apps\\Wally4`")
 
-    with tab_sql:
+    elif active_section == "Conexion SQL":
         section_title("Conexion SQL Server")
         st.caption("La version inicial lee valores desde el archivo .env. En la version comercial se editara desde esta pantalla.")
         env_file = APP_DIR / ".env"
@@ -223,7 +245,7 @@ def render() -> None:
 
 
 
-    with tab_ia:
+    elif active_section == "Mar-IA":
         section_title("Proveedor IA de Mar-IA")
         st.caption("Configura el modelo principal y un modelo de respaldo. Las claves se guardan en SQLite local de Wally.")
         ai_status = configuration_status()
@@ -344,7 +366,7 @@ def render() -> None:
 
         _render_maria_memory_admin()
 
-    with tab_telegram:
+    elif active_section == "Telegram":
         section_title("Conexion de Mar-IA con Telegram")
         st.caption(
             "Administra el token, la URL y los permisos del canal. "
@@ -460,7 +482,7 @@ def render() -> None:
                 st.success("Conexion de Telegram guardada.")
                 st.rerun()
 
-    with tab_crm:
+    elif active_section == "CRM":
         section_title("Parametros CRM")
         quota = int(get_param("crm_cuota_diaria_vendedor", "60") or 60)
         new_quota = st.number_input("Cuota diaria igual para todos los vendedores", min_value=1, max_value=500, value=quota)
@@ -477,7 +499,7 @@ def render() -> None:
             """
         )
 
-    with tab_sucursales:
+    elif active_section == "Sucursales":
         section_title("Sucursales e Infraestructura (m²)")
         st.caption(
             "Administra la superficie en metros cuadrados (m²) de cada tienda (utilizada para el cálculo de Ventas por m²) "
@@ -563,10 +585,10 @@ def render() -> None:
                         st.success(f"✅ Información de {selected_edit_branch} guardada exitosamente ({new_m2_val:.1f} m²).")
                         st.rerun()
 
-    with tab_presupuesto:
+    elif active_section == "Presupuesto":
         presupuesto.render_import_admin()
 
-    with tab_traslados:
+    elif active_section == "Traslados":
         section_title("Prioridad de tiendas para traslados")
         st.caption("Prioridad 1 recibe primero. Prioridad 0 excluye la tienda: no recibe y no envia producto.")
         try:
@@ -593,7 +615,7 @@ def render() -> None:
             save_branch_priorities(edited_priorities)
             st.success("Prioridades de traslados guardadas.")
 
-    with tab_rotacion:
+    elif active_section == "Rotación Derivada":
         section_title("Configuración de Rotación Derivada")
         st.caption("Ajusta los umbrales globales por defecto para clasificar las referencias de inventario.")
 
@@ -625,13 +647,13 @@ def render() -> None:
                 set_param("rot_threshold_inv", str(inv_threshold_admin), "Umbral de inventario remanente por defecto (% entradas)")
                 st.success("Umbrales de rotación guardados exitosamente.")
 
-    with tab_score_360:
+    elif active_section == "Ponderación Score 360°":
         _render_score_360_config()
 
-    with tab_local:
+    elif active_section == "Datos locales":
         section_title("SQLite local")
         st.write(f"Base local: `{sqlite_path()}`")
-        for table_name in [
+        local_tables = [
             "app_parametros",
             "referencia_basicos",
             "crm_asignaciones",
@@ -646,21 +668,22 @@ def render() -> None:
             "presupuesto_importacion_error",
             "traslado_prioridad_sucursal",
             "app_sucursal_config",
-        ]:
-            with st.expander(table_name):
-                table = _masked_parameter_table() if table_name == "app_parametros" else read_table(table_name)
-                display_table(table, height=260, show_total=False)
+        ]
+        selected_local_table = st.selectbox("Seleccione tabla local a inspeccionar", local_tables, key="config_local_table_sel")
+        table = _masked_parameter_table() if selected_local_table == "app_parametros" else read_table(selected_local_table)
+        st.caption(f"Total de registros en `{selected_local_table}`: **{len(table):,}** (mostrando hasta 500 filas).")
+        st.dataframe(table.head(500), use_container_width=True, hide_index=True, height=340)
 
-    with tab_colaboradores:
+    elif active_section == "Colaboradores":
         _render_colaboradores_turnos()
 
-    with tab_roles:
+    elif active_section == "Roles y Usuarios":
         _render_roles_console()
 
-    with tab_cargue_pedidos:
+    elif active_section == "Cargue de Pedidos & Liberaciones":
         _render_tab_cargue_pedidos()
 
-    with tab_importar_basicos:
+    elif active_section == "Importar Básicos":
         _render_tab_importar_basicos()
 
 

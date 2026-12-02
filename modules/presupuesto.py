@@ -1131,17 +1131,20 @@ def render_import_admin() -> None:
     _budget_css()
     section_title("Administracion de presupuesto")
     st.caption("Carga presupuestos desde Excel. Esta seccion queda en Configuracion para separar ingreso de datos y consulta gerencial.")
-    tab_branch, tab_seller, tab_line_branch, tab_modify_seller = st.tabs(
-        ["Importar Sucursal", "Importar Vendedor", "Importar Linea Sucursal", "Modificar Asesora"]
+    import_kind_map = {
+        "Importar Sucursal": "branch",
+        "Importar Vendedor": "seller",
+        "Importar Linea Sucursal": "line_branch",
+        "Modificar Asesora": "modify_seller",
+    }
+    selected_import = st.radio(
+        "Tipo de importación de presupuesto",
+        list(import_kind_map.keys()),
+        horizontal=True,
+        key="pto_import_subtab",
+        label_visibility="collapsed",
     )
-    with tab_branch:
-        _import_tab("branch")
-    with tab_seller:
-        _import_tab("seller")
-    with tab_line_branch:
-        _import_tab("line_branch")
-    with tab_modify_seller:
-        _import_tab("modify_seller")
+    _import_tab(import_kind_map[selected_import])
 
 
 def render() -> None:
