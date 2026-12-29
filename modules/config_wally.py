@@ -14,7 +14,13 @@ from services.local_store import DEFAULT_MARIA_PERSONALITY_PROMPT, connect, get_
 from services.maria_ai import configuration_status, test_ai_connection
 from services.paths import APP_DIR, sqlite_path
 from services.telegram import DEFAULT_API_URL, get_telegram_config, normalize_api_url, test_telegram_connection
-from services.transfers import load_branch_priorities, official_branches, save_branch_priorities
+from services.transfers import (
+    branch_sort_key,
+    build_priority_frame,
+    load_branch_priorities,
+    official_branches,
+    save_branch_priorities,
+)
 from services.ui import display_table, page_title, section_title, code_footer, metric_card
 from services.formatting import number
 from services.catalog import get_code
@@ -615,31 +621,7 @@ def render() -> None:
         presupuesto.render_import_admin()
 
     elif active_section == "Traslados":
-        section_title("Prioridad de tiendas para traslados")
-        st.caption("Prioridad 1 recibe primero. Prioridad 0 excluye la tienda: no recibe y no envia producto.")
-        try:
-            branch_priorities = load_branch_priorities(official_branches())
-        except Exception as exc:
-            st.error("No se pudieron cargar tiendas desde la vista de existencias.")
-            st.exception(exc)
-            branch_priorities = read_table("traslado_prioridad_sucursal").rename(
-                columns={"sucursal": "Sucursal", "prioridad": "Prioridad"}
-            )
-
-        edited_priorities = st.data_editor(
-            branch_priorities[["Sucursal", "Prioridad"]],
-            use_container_width=True,
-            hide_index=True,
-            num_rows="fixed",
-            column_config={
-                "Sucursal": st.column_config.TextColumn("Sucursal", disabled=True),
-                "Prioridad": st.column_config.NumberColumn("Prioridad", min_value=0, step=1, format="%d"),
-            },
-            key="traslado_prioridad_editor",
-        )
-        if st.button("Guardar prioridades de traslados"):
-            save_branch_priorities(edited_priorities)
-            st.success("Prioridades de traslados guardadas.")
+        _render_traslados_priority_manager()
 
     elif active_section == "Rotación Derivada":
         section_title("Configuración de Rotación Derivada")
@@ -711,6 +693,213 @@ def render() -> None:
 
     elif active_section == "Importar Básicos":
         _render_tab_importar_basicos()
+
+
+def _render_traslados_priority_manager() -> None:
+    section_title("Jerarquía y prioridad de tiendas para traslados")
+    st.caption(
+        "El orden vertical define automáticamente la prioridad: la 1.ª tienda recibe primero (Prioridad 1), "
+        "la 2.ª es Prioridad 2 y así sucesivamente. Las tiendas excluidas quedan en Prioridad 0 (no reciben ni envían)."
+    )
+
+    try:
+        saved_df = load_branch_priorities(official_branches())
+    except Exception as exc:
+        st.error("No se pudieron cargar tiendas desde la vista de existencias.")
+        st.exception(exc)
+        saved_df = read_table("traslado_prioridad_sucursal").rename(
+            columns={"sucursal": "Sucursal", "prioridad": "Prioridad"}
+        )
+
+    if saved_df.empty:
+        st.info("No se encontraron sucursales disponibles para configurar.")
+        return
+
+    saved_active = saved_df[saved_df["Prioridad"].astype(int) > 0]["Sucursal"].tolist()
+    saved_excluded = saved_df[saved_df["Prioridad"].astype(int) <= 0]["Sucursal"].tolist()
+    all_known = set(saved_active) | set(saved_excluded)
+
+    if "traslados_active_order" not in st.session_state or "traslados_excluded_order" not in st.session_state:
+        st.session_state["traslados_active_order"] = list(saved_active)
+        st.session_state["traslados_excluded_order"] = list(saved_excluded)
+    else:
+        # Sincronizar cualquier sucursal nueva o eliminada desde WallyBD sin perder el orden editado
+        cur_active = [b for b in st.session_state["traslados_active_order"] if b in all_known]
+        cur_excluded = [b for b in st.session_state["traslados_excluded_order"] if b in all_known and b not in cur_active]
+        missing = [b for b in saved_active + saved_excluded if b not in cur_active and b not in cur_excluded]
+        for b in missing:
+            if b in saved_active:
+                cur_active.append(b)
+            else:
+                cur_excluded.append(b)
+        st.session_state["traslados_active_order"] = cur_active
+        st.session_state["traslados_excluded_order"] = cur_excluded
+
+    def _move_branch(index: int, delta: int) -> None:
+        items = list(st.session_state["traslados_active_order"])
+        new_idx = index + delta
+        if 0 <= index < len(items) and 0 <= new_idx < len(items):
+            items[index], items[new_idx] = items[new_idx], items[index]
+            st.session_state["traslados_active_order"] = items
+
+    def _move_branch_top(index: int) -> None:
+        items = list(st.session_state["traslados_active_order"])
+        if 0 < index < len(items):
+            item = items.pop(index)
+            items.insert(0, item)
+            st.session_state["traslados_active_order"] = items
+
+    def _exclude_branch(branch_name: str) -> None:
+        active_list = [b for b in st.session_state["traslados_active_order"] if b != branch_name]
+        excluded_list = list(st.session_state["traslados_excluded_order"])
+        if branch_name not in excluded_list:
+            excluded_list.append(branch_name)
+        excluded_list.sort(key=branch_sort_key)
+        st.session_state["traslados_active_order"] = active_list
+        st.session_state["traslados_excluded_order"] = excluded_list
+
+    def _include_branch(branch_name: str) -> None:
+        excluded_list = [b for b in st.session_state["traslados_excluded_order"] if b != branch_name]
+        active_list = list(st.session_state["traslados_active_order"])
+        if branch_name not in active_list:
+            active_list.append(branch_name)
+        st.session_state["traslados_active_order"] = active_list
+        st.session_state["traslados_excluded_order"] = excluded_list
+
+    def _reset_order() -> None:
+        st.session_state["traslados_active_order"] = list(saved_active)
+        st.session_state["traslados_excluded_order"] = list(saved_excluded)
+
+    active_order = st.session_state["traslados_active_order"]
+    excluded_order = st.session_state["traslados_excluded_order"]
+    has_unsaved = (active_order != saved_active) or (set(excluded_order) != set(saved_excluded))
+
+    if st.session_state.get("traslados_flash_msg"):
+        st.success(st.session_state.pop("traslados_flash_msg"))
+
+    m1, m2, m3 = st.columns([1, 1, 2])
+    with m1:
+        metric_card("Tiendas Activas", number(len(active_order)), "Reciben y envían", positive=True)
+    with m2:
+        metric_card("Excluidas (Prio 0)", number(len(excluded_order)), "Sin participación")
+    with m3:
+        if has_unsaved:
+            st.warning("⚠️ **Tienes cambios de jerarquía sin guardar.** Haz clic en **Guardar jerarquía de traslados** para aplicarlos.")
+        else:
+            st.info("✅ **Jerarquía sincronizada.** Usa los botones **⬆️ / ⬇️ / ⏫** para reordenar las tiendas.")
+
+    st.markdown("#### 🏆 Jerarquía de Tiendas Activas (1.ª = Prioridad 1)")
+    if not active_order:
+        st.warning("No hay tiendas activas. Activa al menos una tienda desde la lista de excluidas abajo.")
+    else:
+        hdr = st.columns([0.11, 0.43, 0.10, 0.10, 0.11, 0.15])
+        hdr[0].markdown("**Prioridad**")
+        hdr[1].markdown("**Sucursal**")
+        hdr[2].markdown("**Subir**")
+        hdr[3].markdown("**Bajar**")
+        hdr[4].markdown("**Inicio**")
+        hdr[5].markdown("**Acción**")
+
+        total_active = len(active_order)
+        for idx, branch in enumerate(active_order):
+            prio = idx + 1
+            badge_bg = "#6c1c36" if prio <= 3 else "#334155"
+            c_rank, c_name, c_up, c_down, c_top, c_excl = st.columns(
+                [0.11, 0.43, 0.10, 0.10, 0.11, 0.15],
+                vertical_alignment="center",
+            )
+            with c_rank:
+                st.markdown(
+                    f"<span style='display:inline-block;min-width:36px;text-align:center;"
+                    f"background:{badge_bg};color:#ffffff;font-weight:800;font-size:13px;"
+                    f"padding:4px 10px;border-radius:999px;font-variant-numeric:tabular-nums;'>#{prio}</span>",
+                    unsafe_allow_html=True,
+                )
+            with c_name:
+                st.markdown(f"<div style='font-weight:700;font-size:14px;color:#0f172a;'>{branch}</div>", unsafe_allow_html=True)
+            with c_up:
+                st.button(
+                    "⬆️",
+                    key=f"tr_up_{branch}",
+                    disabled=(idx == 0),
+                    use_container_width=True,
+                    help="Subir 1 posición",
+                    on_click=_move_branch,
+                    args=(idx, -1),
+                )
+            with c_down:
+                st.button(
+                    "⬇️",
+                    key=f"tr_down_{branch}",
+                    disabled=(idx == total_active - 1),
+                    use_container_width=True,
+                    help="Bajar 1 posición",
+                    on_click=_move_branch,
+                    args=(idx, 1),
+                )
+            with c_top:
+                st.button(
+                    "⏫",
+                    key=f"tr_top_{branch}",
+                    disabled=(idx == 0),
+                    use_container_width=True,
+                    help="Mover al 1.er lugar (Prioridad 1)",
+                    on_click=_move_branch_top,
+                    args=(idx,),
+                )
+            with c_excl:
+                st.button(
+                    "🚫 Excluir",
+                    key=f"tr_excl_{branch}",
+                    type="secondary",
+                    use_container_width=True,
+                    help="Pasar a Prioridad 0 (excluida)",
+                    on_click=_exclude_branch,
+                    args=(branch,),
+                )
+
+    st.markdown("<br>", unsafe_allow_html=True)
+    btn_save_col, btn_reset_col = st.columns([2, 1])
+    with btn_save_col:
+        if st.button("💾 Guardar jerarquía de traslados", type="primary", use_container_width=True, key="btn_save_traslados_hierarchy"):
+            frame_to_save = build_priority_frame(active_order, excluded_order)
+            save_branch_priorities(frame_to_save)
+            st.session_state["traslados_flash_msg"] = (
+                f"✅ Jerarquía guardada correctamente ({len(active_order)} tiendas activas ordenadas del #1 al #{len(active_order)} "
+                f"y {len(excluded_order)} excluidas en Prioridad 0)."
+            )
+            st.rerun()
+    with btn_reset_col:
+        st.button(
+            "↩️ Restablecer orden guardado",
+            type="secondary",
+            use_container_width=True,
+            disabled=not has_unsaved,
+            key="btn_reset_traslados_hierarchy",
+            on_click=_reset_order,
+        )
+
+    st.markdown("---")
+    with st.expander(f"🚫 Tiendas y Bodegas Excluidas — Prioridad 0 ({len(excluded_order)})", expanded=True):
+        st.caption("Estas ubicaciones no reciben ni envían mercadería. Haz clic en **➕ Activar** para agregarlas al final de la jerarquía.")
+        if not excluded_order:
+            st.info("No hay sucursales excluidas.")
+        else:
+            ex_cols = st.columns(2)
+            for idx, branch in enumerate(excluded_order):
+                with ex_cols[idx % 2]:
+                    rc1, rc2 = st.columns([0.65, 0.35], vertical_alignment="center")
+                    with rc1:
+                        st.markdown(f"<div style='font-weight:600;color:#475569;padding:4px 0;'>• {branch} <small>(Prio 0)</small></div>", unsafe_allow_html=True)
+                    with rc2:
+                        st.button(
+                            "➕ Activar",
+                            key=f"tr_incl_{branch}",
+                            type="secondary",
+                            use_container_width=True,
+                            on_click=_include_branch,
+                            args=(branch,),
+                        )
 
 
 def _render_score_360_config() -> None:

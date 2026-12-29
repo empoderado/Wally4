@@ -123,9 +123,38 @@ def load_branch_priorities(branches: list[str] | None = None) -> pd.DataFrame:
     priorities = dict(zip(existing["Sucursal"], existing["Prioridad"]))
 
     rows = []
-    for branch in sorted({display_branch(item) for item in branches} | set(priorities), key=branch_sort_key):
+    all_branches = {display_branch(item) for item in branches} | set(priorities)
+    for branch in all_branches:
         rows.append({"Sucursal": branch, "Prioridad": int(priorities.get(branch, 0) or 0)})
+
+    # Ordenar primero tiendas activas por prioridad ascendente (1, 2, 3...) y luego excluidas (0)
+    rows.sort(
+        key=lambda r: (
+            0 if r["Prioridad"] > 0 else 1,
+            r["Prioridad"] if r["Prioridad"] > 0 else 999999,
+            branch_sort_key(r["Sucursal"]),
+        )
+    )
     return pd.DataFrame(rows)
+
+
+def build_priority_frame(active_order: list[str], excluded_order: list[str]) -> pd.DataFrame:
+    """Construye el DataFrame de prioridades donde la posicion en active_order define la prioridad (1..N) y excluded_order queda en 0."""
+    rows: list[dict[str, object]] = []
+    seen: set[str] = set()
+    rank = 1
+    for branch in active_order:
+        clean = display_branch(branch)
+        if clean and clean not in seen:
+            rows.append({"Sucursal": clean, "Prioridad": rank})
+            seen.add(clean)
+            rank += 1
+    for branch in excluded_order:
+        clean = display_branch(branch)
+        if clean and clean not in seen:
+            rows.append({"Sucursal": clean, "Prioridad": 0})
+            seen.add(clean)
+    return pd.DataFrame(rows, columns=["Sucursal", "Prioridad"])
 
 
 def save_branch_priorities(frame: pd.DataFrame) -> None:
