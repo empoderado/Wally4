@@ -13,34 +13,42 @@ DEFAULT_BRANCH_ORDER = [
     "OAKLAND",
     "CHIQUIMULA",
     "PRADERA",
-    "AMERICAS",
-    "PARQUE LAS AMERICAS",
+    "LAS AMERICAS",
     "MAJADAS",
     "NARANJO MALL",
     "ESCUINTLA",
     "VIDERE",
+    "PORTALES",
     "ONLINE",
-    "ON-LINE",
     "BASSHERT",
 ]
 
 
 def normalize_branch(value: str) -> str:
     text = str(value or "").strip().upper()
-    if text in {"PARQUE LAS AMERICAS", "PARQUE LAS AMÉRICAS"}:
-        return "AMERICAS"
-    if text == "ON-LINE":
+    if text in {
+        "AMERICAS",
+        "AMÉRICAS",
+        "PARQUE LAS AMERICAS",
+        "PARQUE LAS AMÉRICAS",
+        "PARQUE LAS AMÃ‰RICAS",
+        "LAS AMÉRICAS",
+        "LAS AMÃ‰RICAS",
+    }:
+        return "LAS AMERICAS"
+    if text in {"VIA MAJADAS", "VÍA MAJADAS", "VÃ A MAJADAS"}:
+        return "MAJADAS"
+    if text in {"ON-LINE", "ON LINE"}:
         return "ONLINE"
+    if text == "BODEGA IMPERFECTOS":
+        return "BOD. IMPERFECTOS"
+    if text == "BODEGA MAYORISTA":
+        return "BOD. MAYORISTA"
     return text
 
 
 def display_branch(value: str) -> str:
-    normalized = normalize_branch(value)
-    if normalized == "AMERICAS":
-        return "AMERICAS"
-    if normalized == "ONLINE":
-        return "ONLINE"
-    return normalized
+    return normalize_branch(value)
 
 
 def branch_sort_key(branch: str) -> tuple[int, str]:
@@ -107,8 +115,10 @@ def load_branch_priorities(branches: list[str] | None = None) -> pd.DataFrame:
 
     if existing.empty:
         existing = pd.DataFrame(columns=["Sucursal", "Prioridad"])
-    existing["Sucursal"] = existing["Sucursal"].map(display_branch)
-    existing = existing.drop_duplicates("Sucursal", keep="last")
+    else:
+        existing["Sucursal"] = existing["Sucursal"].map(display_branch)
+        existing["Prioridad"] = pd.to_numeric(existing["Prioridad"], errors="coerce").fillna(0).astype(int)
+        existing = existing.groupby("Sucursal", as_index=False)["Prioridad"].max()
     existing = filter_frame(existing, ["Sucursal"])
     priorities = dict(zip(existing["Sucursal"], existing["Prioridad"]))
 
