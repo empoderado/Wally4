@@ -704,6 +704,13 @@ NAV_GROUPS: list[tuple[str, list[str]]] = [
 ]
 
 
+def _select_nav_page(item: str) -> None:
+    st.session_state["active_page"] = item
+    st.session_state["_last_query_page"] = item
+    st.session_state["_nav_clicked"] = True
+    st.query_params["page"] = item
+
+
 def _render_grouped_sidebar_nav(allowed_pages: list[str], current_page: str) -> str:
     selected = st.session_state.get("active_page", current_page)
     if selected not in allowed_pages:
@@ -726,16 +733,14 @@ def _render_grouped_sidebar_nav(allowed_pages: list[str], current_page: str) -> 
             for item in items:
                 is_active = item == selected
                 btn_label = f"▸ {item}" if is_active else item
-                if st.button(
+                st.button(
                     btn_label,
                     key=f"nav_btn_{item}",
                     use_container_width=True,
                     type="primary" if is_active else "secondary",
-                ):
-                    st.session_state["active_page"] = item
-                    st.session_state["_last_query_page"] = item
-                    st.query_params["page"] = item
-                    st.rerun()
+                    on_click=_select_nav_page,
+                    args=(item,),
+                )
     return selected
 
 
@@ -887,11 +892,19 @@ def main() -> None:
     if requested_page not in allowed_pages:
         requested_page = allowed_pages[0]
 
-    if "active_page" not in st.session_state or st.session_state.get("_last_query_page") != requested_page:
+    if st.session_state.pop("_nav_clicked", False):
+        active_now = st.session_state.get("active_page", requested_page)
+        if active_now not in allowed_pages:
+            active_now = requested_page
+        st.session_state["active_page"] = active_now
+        st.session_state["_last_query_page"] = active_now
+        if st.query_params.get("page") != active_now:
+            st.query_params["page"] = active_now
+    elif "active_page" not in st.session_state or st.session_state.get("_last_query_page") != requested_page:
         st.session_state["active_page"] = requested_page
         st.session_state["_last_query_page"] = requested_page
 
-    page_name = _render_grouped_sidebar_nav(allowed_pages, requested_page)
+    page_name = _render_grouped_sidebar_nav(allowed_pages, st.session_state["active_page"])
     if st.query_params.get("page") != page_name:
         st.query_params["page"] = page_name
         st.session_state["_last_query_page"] = page_name

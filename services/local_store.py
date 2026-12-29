@@ -602,7 +602,7 @@ def init_store() -> None:
         set_default_param("maria_agent_prompt", DEFAULT_AGENT_PROMPT, "Prompt base editable de Mar-IA Agent", conn)
         set_default_param("crm_cuota_diaria_vendedor", str(DEFAULT_CALL_QUOTA), "Cuota diaria igual para todos los vendedores", conn)
         set_default_param("maria_ai_provider", "openai", "Proveedor principal de IA para Mar-IA", conn)
-        set_default_param("maria_model", "gpt-5.5", "Modelo principal de IA para Mar-IA", conn)
+        set_default_param("maria_model", "gpt-5.4", "Modelo principal de IA para Mar-IA", conn)
         set_default_param("maria_base_url", "", "URL base opcional del proveedor principal de Mar-IA", conn)
         set_default_param("maria_api_key", "", "API key principal de Mar-IA", conn)
         set_default_param("maria_backup_provider", "openai", "Proveedor secundario de IA para Mar-IA", conn)

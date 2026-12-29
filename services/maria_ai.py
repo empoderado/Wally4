@@ -15,8 +15,71 @@ DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 SUPPORTED_PROVIDERS = {"openai", "gemini", "deepseek", "openai_compatible"}
 
 
+def _supports_reasoning_param(model: str) -> bool:
+    name = (model or "").strip().lower()
+    return name.startswith(("gpt-5", "o1", "o3", "o4"))
+
+
 def is_configured() -> bool:
     return bool(_settings()["api_key"])
+
+
+def test_ai_connection(
+    *,
+    model: str = "",
+    base_url: str = "",
+    api_key: str = "",
+) -> tuple[bool, str]:
+    settings = _settings()
+    effective_key = (api_key or "").strip() or settings["api_key"]
+    effective_url = ((base_url or "").strip() or settings["base_url"] or DEFAULT_OPENAI_BASE_URL).rstrip("/")
+    effective_model = (model or "").strip() or settings["model"]
+
+    if not effective_key:
+        return False, "No hay API Key configurada para probar la conexion."
+    if not effective_model:
+        return False, "Debe especificar un modelo para probar la conexion."
+
+    headers = {
+        "Authorization": f"Bearer {effective_key}",
+        "Content-Type": "application/json",
+    }
+    try:
+        model_resp = requests.get(f"{effective_url}/models/{effective_model}", headers=headers, timeout=15)
+        if model_resp.status_code == 401:
+            return False, "API Key invalida o sin autorizacion (HTTP 401)."
+        if model_resp.status_code == 404:
+            return False, f"El modelo '{effective_model}' no existe o no esta disponible en esta cuenta (HTTP 404)."
+        if model_resp.status_code >= 400:
+            return False, f"Error consultando modelo '{effective_model}' (HTTP {model_resp.status_code}): {model_resp.text[:180]}"
+
+        payload: dict[str, Any] = {
+            "model": effective_model,
+            "input": "Responde solo: OK",
+            "max_output_tokens": 16,
+        }
+        if _supports_reasoning_param(effective_model):
+            payload["reasoning"] = {"effort": "low"}
+
+        ping_resp = requests.post(f"{effective_url}/responses", headers=headers, json=payload, timeout=20)
+        if ping_resp.status_code == 429:
+            err_msg = ""
+            try:
+                err_msg = str(ping_resp.json().get("error", {}).get("message", ""))
+            except Exception:
+                err_msg = ping_resp.text[:180]
+            return False, f"Modelo '{effective_model}' valido y autenticado, pero sin saldo/cuota disponible (HTTP 429): {err_msg}"
+        if ping_resp.status_code >= 400:
+            err_msg = ""
+            try:
+                err_msg = str(ping_resp.json().get("error", {}).get("message", ""))
+            except Exception:
+                err_msg = ping_resp.text[:180]
+            return False, f"Error al invocar '{effective_model}' (HTTP {ping_resp.status_code}): {err_msg}"
+
+        return True, f"Conexion exitosa con el modelo '{effective_model}'."
+    except requests.RequestException as exc:
+        return False, f"Error de red al conectar con {effective_url}: {exc}"
 
 
 def enhance_answer(
@@ -46,13 +109,14 @@ def enhance_answer(
         f"Contexto conversacional estructurado:\n{conversation_summary or 'Sin contexto adicional.'}\n\n"
         f"Memoria autorizada:\n{memory_summary or 'Sin memoria adicional.'}"
     )
-    payload = {
+    payload: dict[str, Any] = {
         "model": settings["model"],
         "instructions": instructions,
         "input": input_text,
         "max_output_tokens": 1200,
-        "reasoning": {"effort": "low"},
     }
+    if _supports_reasoning_param(settings["model"]):
+        payload["reasoning"] = {"effort": "low"}
     try:
         response = requests.post(
             f"{settings['base_url'].rstrip('/')}/responses",
@@ -104,26 +168,41 @@ def run_agentic_turn(
         f"Memoria del usuario:\n{memory_summary or 'Sin memoria registrada.'}"
     )
 
-    payload = {
-        "model": settings["model"],
-        "instructions": instructions,
-        "input": input_context,
-        "tools": OPENAI_TOOLS,
-        "max_output_tokens": 1200,
-    }
-    try:
-        response = requests.post(
-            f"{settings['base_url'].rstrip('/')}/responses",
-            headers={
-                "Authorization": f"Bearer {settings['api_key']}",
-                "Content-Type": "application/json",
-            },
-            json=payload,
-            timeout=60,
-        )
-        response.raise_for_status()
-        res_json = response.json()
-    except (requests.RequestException, ValueError, TypeError):
+    attempts = [
+        (settings["model"], settings["base_url"], settings["api_key"]),
+    ]
+    backup_model = settings.get("backup_model", "")
+    backup_key = settings.get("backup_api_key") or settings["api_key"]
+    backup_url = settings.get("backup_base_url") or settings["base_url"]
+    if backup_model and backup_key and backup_model != settings["model"]:
+        attempts.append((backup_model, backup_url, backup_key))
+
+    res_json: dict[str, Any] | None = None
+    for attempt_model, attempt_url, attempt_key in attempts:
+        payload = {
+            "model": attempt_model,
+            "instructions": instructions,
+            "input": input_context,
+            "tools": OPENAI_TOOLS,
+            "max_output_tokens": 1200,
+        }
+        try:
+            response = requests.post(
+                f"{attempt_url.rstrip('/')}/responses",
+                headers={
+                    "Authorization": f"Bearer {attempt_key}",
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+                timeout=60,
+            )
+            response.raise_for_status()
+            res_json = response.json()
+            break
+        except (requests.RequestException, ValueError, TypeError):
+            continue
+
+    if not res_json:
         return None, None, ""
 
     tool_calls = [item for item in res_json.get("output", []) if item.get("type") == "function_call"]
@@ -222,7 +301,7 @@ def _settings() -> dict[str, str]:
     ).strip()
     return {
         "provider": provider,
-        "model": get_param("maria_model", os.getenv("MARIA_MODEL", "gpt-5.6")).strip() or "gpt-5.6",
+        "model": get_param("maria_model", os.getenv("MARIA_MODEL", "gpt-5.4")).strip() or "gpt-5.4",
         "api_key": api_key,
         "base_url": base_url,
         "personality": get_param("maria_personality_prompt", DEFAULT_MARIA_PERSONALITY_PROMPT).strip(),

@@ -11,7 +11,7 @@ from services import db
 from services.branches import branch_config_frame, discover_official_branches, save_branch_config
 from services.env import env_value
 from services.local_store import DEFAULT_MARIA_PERSONALITY_PROMPT, connect, get_param, read_table, set_param
-from services.maria_ai import configuration_status
+from services.maria_ai import configuration_status, test_ai_connection
 from services.paths import APP_DIR, sqlite_path
 from services.telegram import DEFAULT_API_URL, get_telegram_config, normalize_api_url, test_telegram_connection
 from services.transfers import load_branch_priorities, official_branches, save_branch_priorities
@@ -32,7 +32,7 @@ PROVIDER_LABELS = {
     "openai_compatible": "Otro compatible",
 }
 DEFAULT_MODELS = {
-    "openai": "gpt-4.1-mini",
+    "openai": "gpt-5.4",
     "gemini": "gemini-1.5-flash",
     "deepseek": "deepseek-chat",
     "openai_compatible": "",
@@ -155,10 +155,6 @@ def render() -> None:
             st.rerun()
 
         if btn_test_cam:
-            set_param("ULUCU_APP_ID", app_id_input.strip(), "App ID de API Dreler Cámaras ULUCU")
-            set_param("ULUCU_APP_SECRET", app_secret_input.strip(), "App Secret de API Dreler Cámaras ULUCU")
-            set_param("ULUCU_BASE_URL", base_url_input.strip(), "Base URL de API Dreler Cámaras ULUCU")
-
             st.markdown("#### 🩺 Diagnóstico Técnico de Conexión - Dreler Cámaras")
             with st.spinner("Ejecutando pruebas de autenticación y conexión con el servicio de cámaras..."):
                 client = ULUCUClient(
@@ -241,7 +237,14 @@ def render() -> None:
 
                 df_diag = pd.DataFrame(diag_items)
                 display_table(df_diag, show_total=False)
-                st.success("Diagnóstico de Dreler Cámaras completado exitosamente. Las credenciales y la base de datos están listas y validadas.")
+                has_errors = any("❌" in str(item.get("Estado", "")) for item in diag_items)
+                has_warnings = any("⚠️" in str(item.get("Estado", "")) for item in diag_items)
+                if has_errors:
+                    st.error("Diagnóstico completado con errores. Revise los puntos marcados con ❌ en la tabla (no se sobrescribieron las credenciales guardadas).")
+                elif has_warnings:
+                    st.warning("Diagnóstico completado con advertencias. Revise los puntos marcados con ⚠️ en la tabla.")
+                else:
+                    st.success("Diagnóstico de Dreler Cámaras completado exitosamente. Las credenciales y la base de datos están listas y validadas.")
 
 
 
@@ -336,7 +339,23 @@ def render() -> None:
                 help="Este texto define tono, limites y reglas de Mar-IA. No escribas claves secretas aqui.",
             )
 
-            saved = st.form_submit_button("Guardar configuracion Mar-IA")
+            col_save_ai, col_test_ai = st.columns(2)
+            with col_save_ai:
+                saved = st.form_submit_button("💾 Guardar configuracion Mar-IA", use_container_width=True)
+            with col_test_ai:
+                tested_ai = st.form_submit_button("🔍 Probar conexion IA", use_container_width=True)
+
+        if tested_ai:
+            with st.spinner("Probando conexion con el proveedor de IA..."):
+                ok_ai, msg_ai = test_ai_connection(
+                    model=model.strip() or DEFAULT_MODELS.get(provider, ""),
+                    base_url=base_url.strip() or DEFAULT_URLS.get(provider, ""),
+                    api_key=api_key.strip(),
+                )
+            if ok_ai:
+                st.success(msg_ai)
+            else:
+                st.error(msg_ai)
 
         if saved:
             set_param("maria_ai_provider", provider, "Proveedor principal de IA para Mar-IA")
@@ -392,6 +411,9 @@ def render() -> None:
                 """
             )
 
+        if st.session_state.get("telegram_flash_msg"):
+            st.success(st.session_state.pop("telegram_flash_msg"))
+
         with st.form("telegram_connection_form"):
             telegram_enabled = st.checkbox("Activar canal Telegram", value=telegram_config.enabled)
             st.text_input(
@@ -425,8 +447,11 @@ def render() -> None:
                 placeholder="123456789, -1001234567890",
             )
             remove_token = st.checkbox("Eliminar el token guardado")
-            save_telegram = st.form_submit_button("Guardar conexion")
-            test_telegram = st.form_submit_button("Probar conexion")
+            col_tg_save, col_tg_test = st.columns(2)
+            with col_tg_save:
+                save_telegram = st.form_submit_button("💾 Guardar conexion", use_container_width=True)
+            with col_tg_test:
+                test_telegram = st.form_submit_button("🔍 Probar conexion", use_container_width=True)
 
         effective_token = telegram_token.strip() or telegram_config.token
         normalized_url = normalize_api_url(telegram_api_url)
@@ -444,7 +469,8 @@ def render() -> None:
             elif not normalized_url.lower().startswith(("https://", "http://")):
                 st.error("La URL base debe comenzar con https:// o http://.")
             else:
-                ok, message = test_telegram_connection(effective_token, normalized_url)
+                with st.spinner("Probando conexion con Telegram..."):
+                    ok, message = test_telegram_connection(effective_token, normalized_url)
                 if ok:
                     st.success(message)
                 else:
@@ -479,7 +505,7 @@ def render() -> None:
                     set_param("telegram_bot_token", "", "Token del bot de Telegram")
                 elif telegram_token.strip():
                     set_param("telegram_bot_token", telegram_token.strip(), "Token del bot de Telegram")
-                st.success("Conexion de Telegram guardada.")
+                st.session_state["telegram_flash_msg"] = "Conexion de Telegram guardada."
                 st.rerun()
 
     elif active_section == "CRM":
